@@ -67,10 +67,12 @@
         <label for="endpoint" class="block text-sm text-zinc-300">Endpoint</label>
         <div class="select-wrapper relative">
           <select id="endpoint" class="appearance-none w-full bg-surface border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent/60 pr-10 cursor-pointer">
-            <option value="google_pro">Google AI Studio - model: gemini-3-pro-image-preview</option>
-            <option value="google_flash">Google AI Studio - model: gemini-3.1-flash-image-preview</option>
-            <option value="openrouter_pro">OpenRouter - model: google/gemini-3-pro-image-preview</option>
-            <option value="openrouter_flash">OpenRouter - model: google/gemini-3.1-flash-image-preview</option>
+            <option value="google_pro">Google AI Studio - model: gemini-3-pro-image</option>
+            <option value="google_flash">Google AI Studio - model: gemini-3.1-flash-image</option>
+            <option value="google_nano">Google AI Studio - model: gemini-nano-banana-2.1</option>
+            <option value="openrouter_pro">OpenRouter - model: google/gemini-3-pro-image</option>
+            <option value="openrouter_flash">OpenRouter - model: google/gemini-3.1-flash-image</option>
+            <option value="openrouter_nano">OpenRouter - model: google/gemini-nano-banana-2.1</option>
             <option value="openai">OpenAI - model: gpt-image-2.5-sunburst</option>
             <option value="xai">xAI - model: grok-imagine-image-2.0</option>
           </select>
@@ -105,7 +107,7 @@
       <div class="space-y-2">
         <label for="prompt" class="block text-sm text-zinc-300">Prompt</label>
         <textarea id="prompt" rows="5" class="w-full bg-surface border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent/60" placeholder="Describe the image you want. Tip: paste images here with Ctrl/Cmd+V to condition the generation."></textarea>
-        <p id="promptHelp" class="text-xs text-zinc-500">You can paste PNG/JPEG/GIF/WebP images. Max 32 images, 256 MiB each.</p>
+        <p id="promptHelp" class="text-xs text-zinc-500">You can paste PNG/JPEG/GIF/WebP images.</p>
       </div>
 
       <!-- Assistant Prefill Toggle + Box -->
@@ -327,10 +329,8 @@
     var state = {
       endpointId: 'google_pro',
       provider: 'google',
-      model: 'gemini-3-pro-image-preview',
+      model: 'gemini-3-pro-image',
       images: [],
-      maxImages: 32,
-      maxBytes: 256 * 1024 * 1024,
       prefillEnabled: false,
       ui: {
         savedSize: '1K',
@@ -342,22 +342,32 @@
       google_pro: {
         id: 'google_pro',
         provider: 'google',
-        model: 'gemini-3-pro-image-preview'
+        model: 'gemini-3-pro-image'
       },
       google_flash: {
         id: 'google_flash',
         provider: 'google',
-        model: 'gemini-3.1-flash-image-preview'
+        model: 'gemini-3.1-flash-image'
+      },
+      google_nano: {
+        id: 'google_nano',
+        provider: 'google',
+        model: 'gemini-nano-banana-2.1'
       },
       openrouter_pro: {
         id: 'openrouter_pro',
         provider: 'openrouter',
-        model: 'google/gemini-3-pro-image-preview'
+        model: 'google/gemini-3-pro-image'
       },
       openrouter_flash: {
         id: 'openrouter_flash',
         provider: 'openrouter',
-        model: 'google/gemini-3.1-flash-image-preview'
+        model: 'google/gemini-3.1-flash-image'
+      },
+      openrouter_nano: {
+        id: 'openrouter_nano',
+        provider: 'openrouter',
+        model: 'google/gemini-nano-banana-2.1'
       },
       openai: {
         id: 'openai',
@@ -373,7 +383,9 @@
 
     var FLASH_ENDPOINTS = {
       google_flash: true,
-      openrouter_flash: true
+      google_nano: true,
+      openrouter_flash: true,
+      openrouter_nano: true
     };
 
     function isFlashModel() {
@@ -934,16 +946,6 @@
           continue;
         }
 
-        if (state.images.length >= state.maxImages) {
-          setStatus('Max ' + state.maxImages + ' images reached.');
-          break;
-        }
-
-        if (file.size > state.maxBytes) {
-          setStatus('Skipped image (' + (file.size / 1024 / 1024).toFixed(2) + ' MiB): exceeds 256 MiB limit.');
-          continue;
-        }
-
         var dataUrl = await readAsDataURL(file);
         var width = 0;
         var height = 0;
@@ -1059,7 +1061,7 @@
         imageConfig: config,
         thinkingConfig: {
           includeThoughts: true,
-          thinkingBudget: 65535
+          thinkingLevel: 'HIGH'
         }
       };
 
@@ -1124,11 +1126,11 @@
         modalities: ['image', 'text'],
         reasoning: {
           exclude: true,
-          max_tokens: 65535
-        },
-        provider: {
-          ignore: ['google-ai-studio']
+          effort: 'high'
         }
+        // provider: {
+        //   ignore: ['google-ai-studio']
+        // }
       };
 
       var imgConfig = {
