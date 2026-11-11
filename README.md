@@ -10,4 +10,5 @@ My slop vibe coded websites.
 [Gradient Generator](https://lagpixellol.github.io/slop-sites/gradient) \
 [Noise](https://lagpixellol.github.io/slop-sites/noise) \
 [Terminal Image Viewer](https://lagpixellol.github.io/slop-sites/tiv) \
-[Fourier Image Editor](https://lagpixellol.github.io/slop-sites/fourier)
+[Fourier Image Editor](https://lagpixellol.github.io/slop-sites/fourier) \
+[Unicode Art](https://lagpixellol.github.io/slop-sites/unicode-art)
