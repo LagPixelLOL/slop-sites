@@ -11,4 +11,5 @@ My slop vibe coded websites.
 [Noise](https://lagpixellol.github.io/slop-sites/noise) \
 [Terminal Image Viewer](https://lagpixellol.github.io/slop-sites/tiv) \
 [Fourier Image Editor](https://lagpixellol.github.io/slop-sites/fourier) \
-[Unicode Art](https://lagpixellol.github.io/slop-sites/unicode-art)
+[Unicode Art](https://lagpixellol.github.io/slop-sites/unicode-art) \
+[雨丝 Wet Denier Lab](https://lagpixellol.github.io/slop-sites/wet-denier-lab)
