@@ -56,7 +56,7 @@
     <header class="flex items-start sm:items-center justify-between gap-4 mb-6">
       <div>
         <h1 class="text-2xl font-semibold">API Image Generator</h1>
-        <p class="text-sm text-zinc-400 mt-1">Type a prompt. Paste images directly into the prompt box (Ctrl/Cmd+V). Your API key is saved locally in your browser only.</p>
+        <p class="text-sm text-zinc-400 mt-1">Type a prompt. Paste images anywhere on the page (Ctrl/Cmd+V). Your API key is saved locally in your browser only.</p>
       </div>
       <div class="flex gap-3 items-center"></div>
     </header>
@@ -70,10 +70,12 @@
             <option value="google_pro">Google AI Studio - model: gemini-3-pro-image</option>
             <option value="google_flash">Google AI Studio - model: gemini-3.1-flash-image</option>
             <option value="google_nano">Google AI Studio - model: gemini-nano-banana-2.1</option>
+            <option value="google_nano3">Google AI Studio - model: gemini-nano-banana-3</option>
             <option value="openrouter_pro">OpenRouter - model: google/gemini-3-pro-image</option>
             <option value="openrouter_flash">OpenRouter - model: google/gemini-3.1-flash-image</option>
             <option value="openrouter_nano">OpenRouter - model: google/gemini-nano-banana-2.1</option>
-            <option value="openai">OpenAI - model: gpt-image-2.5-sunburst</option>
+            <option value="openrouter_nano3">OpenRouter - model: google/gemini-nano-banana-3</option>
+            <option value="openai">OpenAI - model: gpt-image-2.6-sunburst</option>
             <option value="xai">xAI - model: grok-imagine-image-2.0</option>
           </select>
           <span class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-zinc-400">
@@ -106,7 +108,7 @@
       <!-- Prompt -->
       <div class="space-y-2">
         <label for="prompt" class="block text-sm text-zinc-300">Prompt</label>
-        <textarea id="prompt" rows="5" class="w-full bg-surface border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent/60" placeholder="Describe the image you want. Tip: paste images here with Ctrl/Cmd+V to condition the generation."></textarea>
+        <textarea id="prompt" rows="5" class="w-full bg-surface border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent/60" placeholder="Describe the image you want. Tip: paste images anywhere on the page with Ctrl/Cmd+V to condition the generation."></textarea>
         <p id="promptHelp" class="text-xs text-zinc-500">You can paste PNG/JPEG/GIF/WebP images.</p>
       </div>
 
@@ -354,6 +356,11 @@
         provider: 'google',
         model: 'gemini-nano-banana-2.1'
       },
+      google_nano3: {
+        id: 'google_nano3',
+        provider: 'google',
+        model: 'gemini-nano-banana-3'
+      },
       openrouter_pro: {
         id: 'openrouter_pro',
         provider: 'openrouter',
@@ -369,10 +376,15 @@
         provider: 'openrouter',
         model: 'google/gemini-nano-banana-2.1'
       },
+      openrouter_nano3: {
+        id: 'openrouter_nano3',
+        provider: 'openrouter',
+        model: 'google/gemini-nano-banana-3'
+      },
       openai: {
         id: 'openai',
         provider: 'openai',
-        model: 'gpt-image-2.5-sunburst'
+        model: 'gpt-image-2.6-sunburst'
       },
       xai: {
         id: 'xai',
@@ -384,12 +396,23 @@
     var FLASH_ENDPOINTS = {
       google_flash: true,
       google_nano: true,
+      google_nano3: true,
       openrouter_flash: true,
-      openrouter_nano: true
+      openrouter_nano: true,
+      openrouter_nano3: true
+    };
+
+    var EIGHT_K_ENDPOINTS = {
+      google_nano3: true,
+      openrouter_nano3: true
     };
 
     function isFlashModel() {
       return !!FLASH_ENDPOINTS[state.endpointId];
+    }
+
+    function supports8K() {
+      return !!EIGHT_K_ENDPOINTS[state.endpointId];
     }
 
     function setEndpoint(endpointId) {
@@ -688,6 +711,10 @@
             { value: '4K', label: '4K' }
           ];
 
+      if (supports8K()) {
+        options.push({ value: '8K', label: '8K' });
+      }
+
       setSelectOptions(els.imageSize, options);
 
       var valid = {};
@@ -912,7 +939,7 @@
 
     els.aspectRatio.addEventListener('change', updateResolutionHelp);
 
-    els.prompt.addEventListener('paste', async function (e) {
+    document.addEventListener('paste', async function (e) {
       try {
         var items = e.clipboardData ? e.clipboardData.items : [];
         var imageItems = [].filter.call(items, function (it) {
@@ -1180,7 +1207,7 @@
       var sizeObj = calculateOpenAISize(els.aspectRatio.value, els.imageSize.value);
 
       if (!sizeObj) {
-        throw new Error('Selected OpenAI size and aspect ratio do not satisfy gpt-image-2.5-sunburst constraints.');
+        throw new Error('Selected OpenAI size and aspect ratio do not satisfy gpt-image-2.6-sunburst constraints.');
       }
 
       var size = sizeObj.text;
