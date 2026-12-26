@@ -1,0 +1,597 @@
+<!doctype html>
+<html lang="en" class="scheme-dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Heater</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+</head>
+<body class="min-h-dvh bg-zinc-950 text-zinc-300 antialiased">
+  <main class="mx-auto max-w-3xl px-4 py-10 sm:py-20">
+    <header class="flex items-end justify-between gap-4">
+      <div>
+        <h1 class="text-3xl font-semibold tracking-tight text-zinc-50">Heater</h1>
+        <p class="mt-2 text-zinc-400">Runs your CPU and GPU at full load to make heat.</p>
+      </div>
+      <p id="elapsed" class="font-mono text-2xl tabular-nums text-zinc-500">00:00:00</p>
+    </header>
+
+    <button id="toggle" type="button"
+      class="mt-8 h-14 w-full cursor-pointer rounded-lg bg-zinc-100 text-lg font-medium text-zinc-950 hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-400 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500 data-running:bg-zinc-800 data-running:text-zinc-50 data-running:ring-1 data-running:ring-inset data-running:ring-zinc-600 data-running:hover:bg-zinc-700">Start</button>
+
+    <div class="mt-8 grid gap-4 sm:grid-cols-2">
+      <section class="rounded-lg border border-zinc-800 bg-zinc-900 p-5">
+        <label class="flex cursor-pointer items-center gap-3 has-disabled:cursor-not-allowed has-disabled:opacity-40">
+          <input id="cpu-enabled" type="checkbox" checked class="size-5 shrink-0 accent-zinc-200">
+          <span class="text-lg font-medium text-zinc-100">CPU heating</span>
+        </label>
+        <p id="cpu-note" class="mt-2 min-h-10 text-sm text-zinc-400"></p>
+        <p class="mt-4 font-mono text-4xl tabular-nums text-zinc-50" id="cpu-rate">0</p>
+        <p class="mt-1 text-sm text-zinc-400">iterations per second</p>
+        <dl class="mt-5 divide-y divide-zinc-800 border-t border-zinc-800 text-sm *:flex *:justify-between *:gap-4 *:py-2 [&_dd]:font-mono [&_dd]:tabular-nums [&_dd]:text-zinc-100 [&_dt]:text-zinc-400">
+          <div><dt>Threads used</dt><dd id="cpu-units">0</dd></div>
+          <div><dt>Floating point</dt><dd id="cpu-flops">-</dd></div>
+          <div><dt>Integer</dt><dd id="cpu-ints">-</dd></div>
+          <div><dt>Average</dt><dd id="cpu-average">-</dd></div>
+          <div><dt>Peak</dt><dd id="cpu-peak">-</dd></div>
+        </dl>
+      </section>
+
+      <section class="rounded-lg border border-zinc-800 bg-zinc-900 p-5">
+        <label class="flex cursor-pointer items-center gap-3 has-disabled:cursor-not-allowed has-disabled:opacity-40">
+          <input id="gpu-enabled" type="checkbox" checked class="size-5 shrink-0 accent-zinc-200">
+          <span class="text-lg font-medium text-zinc-100">GPU heating</span>
+        </label>
+        <p id="gpu-note" class="mt-2 min-h-10 text-sm text-zinc-400">Checking for WebGPU...</p>
+        <p class="mt-4 font-mono text-4xl tabular-nums text-zinc-50" id="gpu-rate">0</p>
+        <p class="mt-1 text-sm text-zinc-400">iterations per second</p>
+        <dl class="mt-5 divide-y divide-zinc-800 border-t border-zinc-800 text-sm *:flex *:justify-between *:gap-4 *:py-2 [&_dd]:font-mono [&_dd]:tabular-nums [&_dd]:text-zinc-100 [&_dt]:text-zinc-400">
+          <div><dt>Batches per second</dt><dd id="gpu-units">0</dd></div>
+          <div><dt>Floating point</dt><dd id="gpu-flops">-</dd></div>
+          <div><dt>Integer</dt><dd id="gpu-ints">-</dd></div>
+          <div><dt>Average</dt><dd id="gpu-average">-</dd></div>
+          <div><dt>Peak</dt><dd id="gpu-peak">-</dd></div>
+        </dl>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    'use strict';
+
+    // cpuWorker and gpuWorker are turned into source text and run inside
+    // workers, so they must not reference anything outside their own body.
+
+    function cpuWorker() {
+      const CHUNK_MS = 16;
+      const REPORT_MS = 250;
+
+      const STATE = 0;
+      const READ_F32 = 4096;
+      const READ_F64 = 8448;
+      const WRITE = 12800;
+      const WINDOW_MASK = 0xff0;
+
+      // Assembles a WASM kernel that mixes FMA, SIMD integer, scalar integer,
+      // load and store work in one loop, so all execution ports stay busy at
+      // once. The data set fits in L1 so the core never waits for memory.
+      function buildWasm(fused) {
+        const uleb = (n) => {
+          const out = [];
+          do {
+            const byte = n & 127;
+            n >>>= 7;
+            out.push(n ? byte | 128 : byte);
+          } while (n);
+          return out;
+        };
+        const sleb = (n) => {
+          const out = [];
+          for (;;) {
+            const byte = n & 127;
+            n >>= 7;
+            if ((n === 0 && !(byte & 64)) || (n === -1 && byte & 64)) return [...out, byte];
+            out.push(byte | 128);
+          }
+        };
+        const section = (id, body) => [id, ...uleb(body.length), ...body];
+        const get = (i) => [0x20, i];
+        const set = (i) => [0x21, i];
+        const i32 = (n) => [0x41, ...sleb(n)];
+        const i64 = (n) => [0x42, ...sleb(n)];
+        const simd = (op) => [0xfd, ...uleb(op)];
+        const vload = (offset) => [...simd(0), 4, ...uleb(offset)];
+        const vstore = (offset) => [...simd(11), 4, ...uleb(offset)];
+        const madd32 = fused ? simd(0x105) : [...simd(0xe6), ...simd(0xe4)];
+        const madd64 = fused ? simd(0x107) : [...simd(0xf2), ...simd(0xf0)];
+
+        const N = 0, PTR = 1, MULTIPLIER = 5, V0 = 16, V1 = 17, K32 = 18, K64 = 19;
+        const scalars = [2, 3, 4];
+        const floats = [6, 7, 8, 9, 10, 11];
+        const doubles = [12, 13, 14, 15];
+        const vectors = [...floats, ...doubles, V0, V1, K32, K64];
+        const longs = [...scalars, MULTIPLIER];
+
+        const code = [];
+        const emit = (...parts) => { for (const part of parts) code.push(...part); };
+
+        vectors.forEach((v, i) => emit(i32(0), vload(STATE + i * 16), set(v)));
+        longs.forEach((x, i) => emit(i32(0), [0x29, 3], uleb(STATE + 512 + i * 8), set(x)));
+
+        emit([0x03, 0x40]);
+        floats.forEach((f, i) => {
+          emit(get(f), get(K32));
+          if (!fused) emit(simd(0xe6));
+          emit(get(PTR), vload(READ_F32 + i * 16), fused ? madd32 : simd(0xe4), set(f));
+        });
+        scalars.forEach((x, i) => {
+          emit(get(x), get(MULTIPLIER), [0x7e], get(MULTIPLIER), [0x7c], i64(13 + i * 8), [0x89], set(x));
+        });
+        doubles.forEach((d, i) => {
+          emit(get(d), get(K64));
+          if (!fused) emit(simd(0xf2));
+          emit(get(PTR), vload(READ_F64 + i * 16), fused ? madd64 : simd(0xf0), set(d));
+        });
+        emit(get(V0), get(V1), simd(0xae), set(V0));
+        emit(get(V1), get(V0), i32(7), simd(0xac), simd(0x51), set(V1));
+        [V0, floats[0], V1, doubles[0]].forEach((v, i) => emit(get(PTR), get(v), vstore(WRITE + i * 16)));
+        emit(get(PTR), i32(64), [0x6a], i32(WINDOW_MASK), [0x71], set(PTR));
+        emit(get(N), i32(1), [0x6b, 0x22, N, 0x0d, 0x00, 0x0b]);
+
+        vectors.forEach((v, i) => emit(i32(0), get(v), vstore(STATE + i * 16)));
+        longs.forEach((x, i) => emit(i32(0), get(x), [0x37, 3], uleb(STATE + 512 + i * 8)));
+
+        const locals = [3, 1, 0x7f, 4, 0x7e, 14, 0x7b];
+        const body = [...locals, ...code, 0x0b];
+        return new Uint8Array([
+          0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+          ...section(1, [1, 0x60, 1, 0x7f, 0]),
+          ...section(3, [1, 0]),
+          ...section(5, [1, 0, 1]),
+          ...section(7, [2, 1, 0x6d, 2, 0, 1, 0x66, 0, 0]),
+          ...section(10, [1, ...uleb(body.length), ...body]),
+        ]);
+      }
+
+      function createWasmKernel() {
+        if (typeof WebAssembly !== 'object') return null;
+        const fused = WebAssembly.validate(buildWasm(true));
+        const bytes = buildWasm(fused);
+        if (!WebAssembly.validate(bytes)) return null;
+        const { m: memory, f: run } = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;
+
+        const f32 = new Float32Array(memory.buffer);
+        const f64 = new Float64Array(memory.buffer);
+        const u32 = new Uint32Array(memory.buffer);
+        const noise = () => (Math.random() + 0.5) * (Math.random() < 0.5 ? -1 : 1);
+        for (let i = 0; i < 1088; i++) f32[READ_F32 / 4 + i] = noise();
+        for (let i = 0; i < 544; i++) f64[READ_F64 / 8 + i] = noise();
+        // State order matches "vectors" in buildWasm: 6 f32x4, 4 f64x2,
+        // 2 i32x4, then the f32 and f64 multipliers. Multipliers below 1 keep
+        // every value finite and away from slow denormals.
+        for (let i = 0; i < 24; i++) f32[i] = noise();
+        for (let i = 0; i < 8; i++) f64[12 + i] = noise();
+        for (let i = 40; i < 48; i++) u32[i] = Math.random() * 2 ** 32;
+        for (let i = 0; i < 4; i++) f32[48 + i] = 0.999 - i * 0.0007;
+        for (let i = 0; i < 2; i++) f64[26 + i] = 0.999 - i * 0.0007;
+        for (let i = 128; i < 136; i++) u32[i] = (Math.random() * 2 ** 32) | 1;
+
+        return {
+          run,
+          name: fused ? 'WASM SIMD with fused multiply-add' : 'WASM SIMD',
+          flops: 6 * 4 * 2 + 4 * 2 * 2,
+          ints: 3 * 3 + 3 * 4,
+        };
+      }
+
+      function createScriptKernel() {
+        const data = new Float64Array(512).map(() => Math.random() + 0.5);
+        const ints = new Int32Array(4).fill(0x9e3779b1);
+        const sums = new Float64Array(4);
+        return {
+          run(n) {
+            let [a, b, c, d] = sums;
+            let [x, y] = ints;
+            for (let i = 0; i < n; i++) {
+              const p = (i << 2) & 508;
+              a = a * 0.999 + data[p];
+              b = b * 0.998 + data[p + 1];
+              c = c * 0.997 + data[p + 2];
+              d = d * 0.996 + data[p + 3];
+              x = (Math.imul(x, 1664525) + 1013904223) | 0;
+              y = (Math.imul(y, 22695477) ^ (y >>> 15)) | 0;
+            }
+            sums.set([a, b, c, d]);
+            ints.set([x, y]);
+          },
+          name: 'JavaScript (WASM SIMD not available)',
+          flops: 8,
+          ints: 5,
+        };
+      }
+
+      const kernel = createWasmKernel() || createScriptKernel();
+      postMessage({ type: 'ready', name: kernel.name, flops: kernel.flops, ints: kernel.ints });
+
+      // Browsers may let a busy worker run for seconds after terminate(), so
+      // work is cut into short chunks that return to the event loop. Message
+      // channels are used because timers are throttled in background tabs.
+      const channel = new MessageChannel();
+      let chunk = 1 << 14;
+      let iterations = 0;
+      let reportedAt = performance.now();
+      channel.port2.onmessage = () => {
+        const begin = performance.now();
+        kernel.run(chunk);
+        const end = performance.now();
+        iterations += chunk;
+        const factor = Math.min(2, Math.max(0.5, CHUNK_MS / Math.max(0.01, end - begin)));
+        chunk = Math.min(2 ** 30, Math.max(1024, Math.round(chunk * factor)));
+        if (end - reportedAt >= REPORT_MS) {
+          postMessage({ type: 'sample', iterations, ms: end - reportedAt });
+          iterations = 0;
+          reportedAt = end;
+        }
+        channel.port1.postMessage(0);
+      };
+      channel.port1.postMessage(0);
+    }
+
+    function gpuWorker() {
+      const BATCH_MS = 20;
+      const BATCHES_IN_FLIGHT = 3;
+      const REPORT_MS = 250;
+      const GROUP_SIZE = 64;
+      const ROUNDS = 64;
+      const SLOTS = 1 << 22;
+
+      const chains = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+      const swizzles = ['xyzw', 'yzwx', 'zwxy', 'wxyz', 'wzyx', 'xwzy', 'yxwz', 'zyxw'];
+      const madds = (shift) => chains
+        .map((v, i) => `${v} = fma(${v}, k, m.${swizzles[(i + shift) % 8]});`)
+        .join('\n');
+
+      // Every pass reads one random slot of a 64 MB buffer to load the video
+      // memory, then runs enough math to keep the shader cores saturated.
+      const shader = `
+        struct Params { passes: u32, seed: u32 }
+        @group(0) @binding(0) var<storage, read_write> heat: array<vec4f>;
+        @group(0) @binding(1) var<uniform> params: Params;
+
+        @compute @workgroup_size(${GROUP_SIZE})
+        fn main(@builtin(global_invocation_id) id: vec3u) {
+          let k = vec4f(0.9991, 0.9983, 0.9975, 0.9967);
+          var n = (vec4u(id.x) * 4u + vec4u(0u, 1u, 2u, 3u)) * 2654435769u + vec4u(params.seed);
+          let start = vec4f(n >> vec4u(16u)) / 65536.0;
+          ${chains.map((v, i) => `var ${v} = start.${swizzles[i]} + ${i}.5;`).join('\n')}
+
+          for (var pass_index = 0u; pass_index < params.passes; pass_index++) {
+            let m = heat[(n.x ^ n.w) & ${SLOTS - 1}u] + start;
+            for (var round = 0u; round < ${ROUNDS}u; round++) {
+              ${madds(0)}
+              n = n * 1664525u + vec4u(1013904223u);
+              a.x += inverseSqrt(abs(h.x) + 1.0);
+              ${madds(3)}
+              n = n ^ (n >> vec4u(16u));
+            }
+          }
+
+          let sum = ${chains.join(' + ')} + vec4f(n & vec4u(255u));
+          heat[(id.x + params.seed) & ${SLOTS - 1}u] = fract(sum) + 0.5;
+        }`;
+
+      onmessage = async ({ data: command }) => {
+        try {
+          const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+          if (!adapter) {
+            postMessage({ type: 'unsupported' });
+            return;
+          }
+          const info = adapter.info || {};
+          const name = info.description || [info.vendor, info.architecture].filter(Boolean).join(' ');
+          postMessage({
+            type: 'ready',
+            name: name.replace(/[^\x20-\x7e]/g, '') || 'WebGPU adapter',
+            flops: chains.length * 2 * 4 * 2,
+            ints: 4 * 4,
+          });
+          if (command === 'start') await start(adapter);
+        } catch (error) {
+          postMessage({ type: 'error', message: String(error?.message || error) });
+        }
+      };
+
+      async function start(adapter) {
+        const device = await adapter.requestDevice();
+        let failed = false;
+        const fail = (message) => {
+          if (failed) return;
+          failed = true;
+          postMessage({ type: 'error', message });
+        };
+        device.lost.then((info) => fail(info.message || 'The GPU device was lost.'));
+        device.onuncapturederror = (event) => fail(event.error.message);
+
+        const pipeline = await device.createComputePipelineAsync({
+          layout: 'auto',
+          compute: { module: device.createShaderModule({ code: shader }), entryPoint: 'main' },
+        });
+        const heat = device.createBuffer({ size: SLOTS * 16, usage: GPUBufferUsage.STORAGE });
+        const params = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        const bindGroup = device.createBindGroup({
+          layout: pipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: heat } },
+            { binding: 1, resource: { buffer: params } },
+          ],
+        });
+
+        // Batch size adapts to the GPU: short enough to stop quickly and keep
+        // the desktop usable, queued a few deep so the GPU never runs dry.
+        const maxGroups = Math.min(32768, device.limits.maxComputeWorkgroupsPerDimension);
+        let load = 64;
+        let tunedAt = performance.now();
+        let tunedBatches = 0;
+        let reportedAt = tunedAt;
+        let batches = 0;
+        let iterations = 0;
+
+        const submit = () => {
+          const groups = Math.min(maxGroups, load);
+          const passes = Math.max(1, Math.round(load / groups));
+          device.queue.writeBuffer(params, 0, new Uint32Array([passes, Math.random() * 2 ** 32]));
+          const encoder = device.createCommandEncoder();
+          const pass = encoder.beginComputePass();
+          pass.setPipeline(pipeline);
+          pass.setBindGroup(0, bindGroup);
+          pass.dispatchWorkgroups(groups);
+          pass.end();
+          device.queue.submit([encoder.finish()]);
+          device.queue.onSubmittedWorkDone().then(
+            () => complete(groups * GROUP_SIZE * passes * ROUNDS),
+            (error) => fail(String(error?.message || error)),
+          );
+        };
+
+        const complete = (done) => {
+          if (failed) return;
+          const now = performance.now();
+          iterations += done;
+          batches++;
+          tunedBatches++;
+          if (now - tunedAt >= 100) {
+            const factor = BATCH_MS / ((now - tunedAt) / tunedBatches);
+            if (factor < 0.75 || factor > 1.33) {
+              load = Math.max(1, Math.round(load * Math.min(4, Math.max(0.25, factor))));
+            }
+            tunedAt = now;
+            tunedBatches = 0;
+          }
+          if (now - reportedAt >= REPORT_MS) {
+            postMessage({ type: 'sample', iterations, batches, ms: now - reportedAt });
+            iterations = 0;
+            batches = 0;
+            reportedAt = now;
+          }
+          submit();
+        };
+
+        for (let i = 0; i < BATCHES_IN_FLIGHT; i++) submit();
+      }
+    }
+
+    const $ = (id) => document.getElementById(id);
+    const workerUrl = (fn) => URL.createObjectURL(new Blob([`'use strict';(${fn})();`], { type: 'text/javascript' }));
+
+    const TICK_MS = 500;
+    const threadCount = navigator.hardwareConcurrency || 4;
+    const cpu = createHeater('cpu', workerUrl(cpuWorker), threadCount);
+    const gpu = createHeater('gpu', workerUrl(gpuWorker), 1);
+    const heaters = [cpu, gpu];
+
+    let running = false;
+    let startedAt = 0;
+    let stoppedAt = 0;
+    let ticker = 0;
+    let releaseLock = null;
+    let audio = null;
+
+    function createHeater(id, url, size) {
+      return { id, url, size, enabled: $(`${id}-enabled`), workers: [], ...emptyStats() };
+    }
+
+    function emptyStats() {
+      return { samples: new Map(), total: 0, elapsed: 0, since: 0, peak: 0, flops: 0, ints: 0 };
+    }
+
+    function sumSamples(heater, key) {
+      let sum = 0;
+      for (const sample of heater.samples.values()) sum += sample[key] / sample.ms * 1000;
+      return sum;
+    }
+
+    function startHeater(heater) {
+      Object.assign(heater, emptyStats(), { since: performance.now() });
+      for (let i = 0; i < heater.size; i++) {
+        const worker = new Worker(heater.url);
+        worker.onmessage = ({ data }) => onHeaterMessage(heater, worker, data);
+        worker.onerror = (event) => failHeater(heater, event.message || 'The worker could not start.');
+        worker.postMessage('start');
+        heater.workers.push(worker);
+      }
+    }
+
+    function stopHeater(heater) {
+      for (const worker of heater.workers) {
+        worker.onmessage = null;
+        worker.onerror = null;
+        worker.terminate();
+      }
+      heater.workers = [];
+      heater.samples.clear();
+    }
+
+    function onHeaterMessage(heater, worker, data) {
+      if (data.type === 'ready') {
+        heater.flops = data.flops;
+        heater.ints = data.ints;
+        $(`${heater.id}-note`).textContent = data.name;
+      } else if (data.type === 'sample') {
+        heater.samples.set(worker, data);
+        heater.total += data.iterations;
+        heater.elapsed = performance.now() - heater.since;
+        if (heater.samples.size === heater.size) {
+          heater.peak = Math.max(heater.peak, sumSamples(heater, 'iterations'));
+        }
+      } else if (data.type === 'unsupported') {
+        disableGpu();
+      } else if (data.type === 'error') {
+        failHeater(heater, data.message);
+      }
+    }
+
+    function failHeater(heater, message) {
+      heater.enabled.checked = false;
+      $(`${heater.id}-note`).textContent = `Stopped: ${message.replace(/[^\x20-\x7e]+/g, ' ').slice(0, 160)}`;
+      syncHeaters();
+    }
+
+    function disableGpu() {
+      gpu.enabled.checked = false;
+      gpu.enabled.disabled = true;
+      $('gpu-note').textContent = isSecureContext
+        ? 'WebGPU is not supported here.'
+        : 'WebGPU needs HTTPS, localhost or a local file.';
+      syncHeaters();
+    }
+
+    function syncHeaters() {
+      if (running && !heaters.some((heater) => heater.enabled.checked)) {
+        stop();
+        return;
+      }
+      for (const heater of heaters) {
+        const active = heater.workers.length > 0;
+        const wanted = running && heater.enabled.checked;
+        if (wanted && !active) startHeater(heater);
+        if (!wanted && active) stopHeater(heater);
+      }
+      render();
+    }
+
+    // Workers report twice per tick, so every redraw has fresh numbers.
+    function restartTicker() {
+      clearInterval(ticker);
+      if (running) ticker = setInterval(render, TICK_MS);
+    }
+
+    // Browsers move hidden tabs to low priority and efficiency cores unless they
+    // play sound. This tone is too low and quiet to hear, but pure silence or a
+    // much lower gain does not count as playing.
+    function startTone() {
+      try {
+        audio = new AudioContext();
+        const tone = new OscillatorNode(audio, { frequency: 20 });
+        tone.connect(new GainNode(audio, { gain: 0.002 })).connect(audio.destination);
+        tone.start();
+        audio.resume().catch(() => {});
+      } catch {
+        // Heating still works without audio, only slower in the background.
+      }
+    }
+
+    function stopTone() {
+      audio?.close().catch(() => {});
+      audio = null;
+    }
+
+    function start() {
+      running = true;
+      startTone();
+      startedAt = performance.now();
+      restartTicker();
+      // Holding a lock asks the browser not to freeze this tab in the background.
+      navigator.locks?.request(`heater-${Math.random()}`, () => new Promise((resolve) => {
+        if (running) releaseLock = resolve;
+        else resolve();
+      })).catch(() => {});
+      syncHeaters();
+    }
+
+    function stop() {
+      running = false;
+      stoppedAt = performance.now();
+      restartTicker();
+      releaseLock?.();
+      releaseLock = null;
+      stopTone();
+      syncHeaters();
+    }
+
+    function formatNumber(value) {
+      const units = ['', ' K', ' M', ' G', ' T', ' P'];
+      let unit = 0;
+      while (value >= 999.5 && unit < units.length - 1) {
+        value /= 1000;
+        unit++;
+      }
+      return value.toFixed(value >= 100 || unit === 0 ? 0 : value >= 10 ? 1 : 2) + units[unit];
+    }
+
+    function formatElapsed(ms) {
+      const seconds = Math.floor(ms / 1000);
+      return [seconds / 3600, seconds / 60 % 60, seconds % 60]
+        .map((part) => String(Math.floor(part)).padStart(2, '0'))
+        .join(':');
+    }
+
+    function render() {
+      document.title = running ? 'Heating - Heater' : 'Heater';
+      $('elapsed').textContent = formatElapsed((running ? performance.now() : stoppedAt) - startedAt);
+      $('toggle').textContent = running ? 'Stop' : 'Start';
+      $('toggle').toggleAttribute('data-running', running);
+      $('toggle').disabled = !running && !heaters.some((heater) => heater.enabled.checked);
+
+      for (const heater of heaters) {
+        const rate = sumSamples(heater, 'iterations');
+        const show = (field, text) => { $(`${heater.id}-${field}`).textContent = text; };
+        show('rate', formatNumber(rate));
+        show('flops', rate ? `${formatNumber(rate * heater.flops)} FLOPS` : '-');
+        show('ints', rate ? `${formatNumber(rate * heater.ints)} ops/s` : '-');
+        show('average', heater.elapsed ? `${formatNumber(heater.total / heater.elapsed * 1000)} it/s` : '-');
+        show('peak', heater.peak ? `${formatNumber(heater.peak)} it/s` : '-');
+      }
+      $('cpu-units').textContent = `${cpu.samples.size} of ${threadCount}`;
+      $('gpu-units').textContent = formatNumber(gpu.samples.size ? sumSamples(gpu, 'batches') : 0);
+    }
+
+    function probeGpu() {
+      if (!navigator.gpu) {
+        disableGpu();
+        return;
+      }
+      const probe = new Worker(gpu.url);
+      probe.onmessage = ({ data }) => {
+        probe.terminate();
+        if (data.type === 'ready') $('gpu-note').textContent = data.name;
+        else disableGpu();
+      };
+      probe.onerror = () => disableGpu();
+      probe.postMessage('probe');
+    }
+
+    $('toggle').addEventListener('click', () => (running ? stop() : start()));
+    for (const heater of heaters) heater.enabled.addEventListener('change', syncHeaters);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden || !running) return;
+      render();
+      restartTicker();
+    });
+    $('cpu-note').textContent = `One worker for each of ${threadCount} threads`;
+    // Restored form state could leave a heater off after a reload.
+    for (const heater of heaters) heater.enabled.checked = true;
+    render();
+    probeGpu();
+  </script>
+</body>
+</html>
