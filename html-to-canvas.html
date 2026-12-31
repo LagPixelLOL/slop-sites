@@ -1,0 +1,1702 @@
+<!doctype html>
+<html lang="en" class="dark scheme-only-dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Water on a web page · HTML-in-Canvas × WebGPU</title>
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+<style type="text/tailwindcss">
+  @custom-variant dark (&:where(.dark, .dark *));
+  @theme {
+    --animate-marquee: marquee 30s linear infinite;
+    --animate-drift: drift 16s ease-in-out infinite alternate;
+    --animate-sheen: sheen 5s ease-in-out infinite;
+    @keyframes marquee { to { transform: translateX(-50%); } }
+    @keyframes drift { to { transform: translate3d(8%, 10%, 0) scale(1.18); } }
+    @keyframes sheen { 50% { background-position: 100% 50%; } }
+  }
+</style>
+</head>
+<body class="m-0 h-dvh w-dvw overflow-hidden bg-zinc-950 font-sans text-zinc-100 antialiased select-none">
+
+<noscript>
+  <div class="grid h-dvh place-items-center p-6 text-center text-sm text-zinc-400">This demo needs JavaScript, WebGPU and the HTML-in-Canvas API.</div>
+</noscript>
+
+<div id="notice" hidden class="grid h-dvh place-items-center p-6">
+  <div class="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-900 p-8 shadow-2xl shadow-black/60">
+    <div class="mb-5 grid size-11 place-items-center rounded-xl bg-rose-500/10 text-rose-400 ring-1 ring-rose-500/30">
+      <svg viewBox="0 0 24 24" class="size-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 8v5m0 3.5v.01M10.3 3.9 2.6 17.2A2 2 0 0 0 4.3 20h15.4a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
+    </div>
+    <h1 class="text-xl font-semibold tracking-tight">This page isn't going to work here</h1>
+    <p class="mt-2 text-sm leading-relaxed text-zinc-400">The demo draws live HTML into a WebGPU canvas, so it needs <strong class="font-medium text-zinc-200">WebGPU</strong> and the <strong class="font-medium text-zinc-200">HTML-in-Canvas API</strong> at the same time. One without the other is not enough.</p>
+    <ul class="mt-5 divide-y divide-zinc-800 rounded-xl border border-zinc-800 text-sm">
+      <li class="flex items-center justify-between px-4 py-3"><span>WebGPU</span><span id="req-gpu" class="font-mono text-xs"></span></li>
+      <li class="flex items-center justify-between px-4 py-3"><span>HTML-in-Canvas</span><span id="req-hic" class="font-mono text-xs"></span></li>
+    </ul>
+    <p id="notice-detail" class="mt-4 text-xs leading-relaxed text-zinc-500"></p>
+  </div>
+</div>
+
+<canvas id="stage" hidden content="drawable" class="fixed inset-0 block h-dvh w-dvw cursor-crosshair touch-pan-y">
+  <main id="page" drawable class="h-full w-full overflow-x-hidden overflow-y-auto overscroll-contain bg-zinc-950 text-zinc-100 [scrollbar-color:var(--color-zinc-700)_var(--color-zinc-950)] [scrollbar-width:thin]">
+   <div class="relative isolate flex h-full min-h-[34rem] flex-col gap-3 overflow-hidden p-4 lg:gap-4 lg:p-6">
+
+    <div aria-hidden="true" class="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
+      <div class="absolute inset-0 bg-[linear-gradient(to_right,var(--color-zinc-900)_1px,transparent_1px),linear-gradient(to_bottom,var(--color-zinc-900)_1px,transparent_1px)] bg-size-[28px_28px]"></div>
+      <div class="absolute -top-48 -left-40 size-[36rem] animate-drift rounded-full bg-fuchsia-600/25 blur-3xl"></div>
+      <div class="absolute -right-40 -bottom-56 size-[40rem] animate-drift rounded-full bg-sky-500/20 blur-3xl [animation-delay:-8s]"></div>
+    </div>
+
+    <header class="flex shrink-0 items-center gap-3">
+      <div class="grid size-9 shrink-0 place-items-center rounded-xl bg-linear-to-br from-sky-400 to-fuchsia-500 shadow-lg shadow-fuchsia-500/30">
+        <svg viewBox="0 0 24 24" class="size-5 fill-white"><path d="M12 2.5c3.2 4.1 6.5 7.6 6.5 11.6A6.5 6.5 0 0 1 12 20.6a6.5 6.5 0 0 1-6.5-6.5c0-4 3.3-7.5 6.5-11.6Z"/></svg>
+      </div>
+      <div class="min-w-0">
+        <p class="truncate text-sm font-semibold tracking-tight">hydro<span class="text-zinc-600">/</span>page</p>
+        <p class="truncate text-xs text-zinc-500">Live DOM, drawn through a WebGPU canvas</p>
+      </div>
+      <ul class="ml-auto hidden items-center gap-2 text-xs text-zinc-400 md:flex">
+        <li class="flex items-center gap-2 rounded-full border border-zinc-800 bg-zinc-900/80 py-1 pr-3 pl-1"><kbd class="rounded-full bg-zinc-800 px-2 py-0.5 font-sans font-medium text-zinc-200">Left-drag</kbd>smear</li>
+        <li class="flex items-center gap-2 rounded-full border border-zinc-800 bg-zinc-900/80 py-1 pr-3 pl-1"><kbd class="rounded-full bg-zinc-800 px-2 py-0.5 font-sans font-medium text-zinc-200">Right-click / hold</kbd>drop water</li>
+      </ul>
+      <button id="clear" type="button" class="ml-auto shrink-0 cursor-pointer rounded-full bg-zinc-100 px-4 py-2 text-sm font-semibold text-zinc-900 shadow-lg shadow-black/40 transition hover:bg-white active:scale-95 disabled:cursor-progress disabled:bg-zinc-700 disabled:text-zinc-300 md:ml-0">Clear water</button>
+    </header>
+
+    <section class="grid min-h-0 flex-1 grid-cols-12 grid-rows-6 gap-3 lg:gap-4">
+
+      <article class="relative col-span-12 row-span-2 flex min-h-0 flex-col justify-between overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 lg:col-span-8 lg:row-span-3 lg:p-7">
+        <div class="min-h-0 overflow-hidden">
+          <p class="mb-3 inline-flex items-center gap-2 rounded-full border border-emerald-400/30 bg-emerald-400/10 px-3 py-1 text-xs font-medium text-emerald-300">
+            <span class="relative flex size-2"><span class="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-75"></span><span class="relative inline-flex size-2 rounded-full bg-emerald-400"></span></span>
+            Every pixel below is real HTML
+          </p>
+          <h1 class="text-[clamp(1.75rem,6.4dvh,3.75rem)] leading-[1.02] font-black tracking-tighter text-balance">
+            Spill something on <span class="animate-sheen bg-linear-to-r from-sky-300 via-fuchsia-400 to-amber-300 bg-size-[200%_100%] bg-clip-text text-transparent">the interface.</span>
+          </h1>
+          <p class="mt-3 line-clamp-2 max-w-2xl text-sm leading-relaxed text-pretty text-zinc-400 xl:text-base [@media(max-height:820px)]:hidden">Lorem ipsum dolor sit amet, consectetur adipiscing elit. Praesent vitae eros eget tellus tristique bibendum. Donec rutrum sed sem quis venenatis, proin viverra risus a eros volutpat tempor.</p>
+        </div>
+        <div class="mt-3 flex shrink-0 flex-wrap items-center gap-3">
+          <input type="text" placeholder="Type under water…" class="h-10 w-56 max-w-full cursor-text rounded-xl border border-zinc-700 bg-zinc-950 px-3 text-sm text-zinc-100 caret-fuchsia-400 outline-none select-text placeholder:text-zinc-600 focus:border-fuchsia-400 focus:ring-4 focus:ring-fuchsia-400/20">
+          <span class="rounded-xl bg-linear-to-r from-sky-500 to-indigo-500 px-4 py-2.5 text-sm font-semibold shadow-lg shadow-sky-500/30">Gradient</span>
+          <span class="rounded-xl px-4 py-2.5 text-sm font-semibold text-zinc-200 ring-1 ring-zinc-700 ring-inset">Outline</span>
+          <span class="hidden rounded-xl border border-dashed border-amber-300/60 px-4 py-2.5 font-mono text-xs text-amber-200 sm:inline">dashed</span>
+        </div>
+      </article>
+
+      <article class="relative col-span-12 row-span-4 flex min-h-0 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 lg:col-span-4 lg:row-span-6">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h2 class="text-sm font-semibold">Water properties</h2>
+            <p class="mt-1 text-xs text-pretty text-zinc-500">Defaults are real water at 20 °C. One pixel is 0.25 mm, played back 3× slower.</p>
+          </div>
+          <button id="reset" type="button" class="shrink-0 cursor-pointer rounded-full px-3 py-1 text-xs font-medium text-zinc-300 ring-1 ring-zinc-700 transition ring-inset hover:bg-zinc-800 hover:text-white">Reset</button>
+        </div>
+        <div id="props" class="mt-4 flex min-h-0 flex-1 flex-col justify-around gap-2"></div>
+      </article>
+
+      <article class="relative hidden min-h-0 overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 lg:col-span-3 lg:row-span-3 lg:block">
+        <h2 class="font-serif text-xl leading-tight italic">“Dolor sit amet, and other wet things.”</h2>
+        <p class="mt-3 text-xs leading-relaxed text-zinc-400 first-letter:float-left first-letter:mr-2 first-letter:font-serif first-letter:text-5xl first-letter:leading-none first-letter:text-zinc-100">Curabitur blandit tempus porttitor. Maecenas faucibus mollis interdum, nullam quis risus eget urna mollis ornare vel eu leo. Aenean lacinia bibendum nulla sed consectetur. Cras mattis consectetur purus sit amet fermentum. Vestibulum id ligula porta felis euismod semper. Donec ullamcorper nulla non metus auctor fringilla. Etiam porta sem malesuada magna mollis euismod.</p>
+      </article>
+
+      <article class="relative hidden min-h-0 overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 perspective-distant lg:col-span-2 lg:row-span-3 lg:block">
+        <h2 class="text-sm font-semibold">Transforms</h2>
+        <div class="absolute inset-x-6 top-16 bottom-6 rotate-x-45 -rotate-z-12 transform-3d">
+          <div class="absolute inset-0 rounded-2xl bg-linear-to-br from-fuchsia-500 to-indigo-600 shadow-2xl shadow-fuchsia-500/30"></div>
+          <div class="absolute inset-0 translate-z-10 rounded-2xl bg-linear-to-br from-sky-400 to-emerald-400 opacity-80 mix-blend-screen"></div>
+          <div class="absolute inset-0 grid translate-z-20 place-items-center rounded-2xl border border-white/30 bg-white/10 text-3xl font-black tracking-tighter backdrop-blur-md">3D</div>
+        </div>
+      </article>
+
+      <article class="relative hidden min-h-0 flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 p-5 lg:col-span-3 lg:row-span-3 lg:flex">
+        <div class="flex items-start justify-between gap-4">
+          <div class="min-w-0">
+            <h2 class="text-sm font-semibold">Full-spectrum optics</h2>
+            <p class="mt-1 text-xs text-zinc-500">Fine detail to look at through a drop.</p>
+          </div>
+          <div class="relative size-10 shrink-0">
+            <div class="absolute inset-0 animate-spin rounded-full bg-conic from-rose-500 via-sky-400 to-rose-500 [animation-duration:6s]"></div>
+            <div class="absolute inset-1.5 rounded-full bg-zinc-950"></div>
+          </div>
+        </div>
+        <div class="mt-4 grid min-h-0 flex-1 grid-cols-2 gap-3">
+          <div class="rounded-lg bg-[repeating-linear-gradient(90deg,white_0_2px,transparent_2px_12px)]"></div>
+          <div class="rounded-lg bg-[repeating-conic-gradient(white_0_25%,transparent_0_50%)] bg-size-[18px_18px]"></div>
+        </div>
+        <div class="mt-3 h-2 shrink-0 overflow-hidden rounded-full bg-zinc-800"><div class="h-full w-3/5 animate-pulse rounded-full bg-linear-to-r from-fuchsia-500 to-amber-300"></div></div>
+      </article>
+    </section>
+
+    <div aria-hidden="true" class="relative flex shrink-0 overflow-hidden border-y border-zinc-800 py-1.5">
+      <p class="flex w-max shrink-0 animate-marquee gap-8 pr-8 text-xs font-medium tracking-[0.3em] whitespace-nowrap text-zinc-500 uppercase">
+        <span>Surface tension</span><span class="text-fuchsia-400">◆</span><span>Coalescence</span><span class="text-sky-400">◆</span><span>Caustics</span><span class="text-amber-300">◆</span><span>Dispersion</span><span class="text-emerald-400">◆</span><span>Splash</span><span class="text-fuchsia-400">◆</span><span>Lorem ipsum</span><span class="text-sky-400">◆</span>
+        <span>Surface tension</span><span class="text-fuchsia-400">◆</span><span>Coalescence</span><span class="text-sky-400">◆</span><span>Caustics</span><span class="text-amber-300">◆</span><span>Dispersion</span><span class="text-emerald-400">◆</span><span>Splash</span><span class="text-fuchsia-400">◆</span><span>Lorem ipsum</span><span class="text-sky-400">◆</span>
+      </p>
+    </div>
+
+    <footer class="flex shrink-0 items-center justify-between gap-4 text-xs text-zinc-500">
+      <span class="flex min-w-0 items-center gap-2"><span class="animate-bounce text-zinc-300">↓</span><span class="truncate">Scroll: the page moves, the water stays on the glass.</span></span>
+      <span id="stat" class="shrink-0 font-mono tabular-nums"></span>
+    </footer>
+   </div>
+
+   <section class="mx-auto grid max-w-6xl gap-10 px-4 py-16 lg:grid-cols-5 lg:px-6 lg:py-24">
+     <div class="lg:col-span-2">
+       <p class="text-xs font-medium tracking-[0.3em] text-fuchsia-400 uppercase">Chapter two</p>
+       <h2 class="mt-3 text-4xl font-black tracking-tighter text-balance lg:text-5xl">Below the fold, still under water.</h2>
+       <p class="mt-4 text-sm leading-relaxed text-zinc-400">Nulla vitae elit libero, a pharetra augue. Donec id elit non mi porta gravida at eget metus. Fusce dapibus, tellus ac cursus commodo, tortor mauris condimentum nibh.</p>
+     </div>
+     <div class="columns-1 gap-8 text-sm leading-relaxed text-zinc-400 sm:columns-2 lg:col-span-3">
+       <p>Aenean eu leo quam. Pellentesque ornare sem lacinia quam venenatis vestibulum. Cum sociis natoque penatibus et magnis dis parturient montes, nascetur ridiculus mus. Morbi leo risus, porta ac consectetur ac, vestibulum at eros.</p>
+       <p class="mt-4">Duis mollis, est non commodo luctus, nisi erat porttitor ligula, eget lacinia odio sem nec elit. <mark class="rounded bg-amber-300/20 px-1 text-amber-200">Praesent commodo cursus magna</mark>, vel scelerisque nisl consectetur et. Vivamus sagittis lacus vel augue laoreet rutrum faucibus dolor auctor.</p>
+       <p class="mt-4">Integer posuere erat a ante venenatis dapibus posuere velit aliquet. <span class="underline decoration-sky-400 decoration-wavy underline-offset-4">Maecenas sed diam</span> eget risus varius blandit sit amet non magna. Sed posuere consectetur est at lobortis.</p>
+     </div>
+   </section>
+
+   <section class="mx-auto grid max-w-6xl grid-cols-2 gap-4 px-4 pb-16 sm:grid-cols-4 lg:px-6 lg:pb-24">
+     <div class="aspect-square rounded-3xl bg-linear-to-br from-rose-500 to-amber-300 shadow-2xl shadow-rose-500/20 transition duration-300 hover:-translate-y-1 hover:rotate-2"></div>
+     <div class="aspect-square rounded-3xl bg-radial from-sky-300 to-indigo-700 transition duration-300 hover:-translate-y-1 hover:-rotate-2"></div>
+     <div class="grid aspect-square place-items-center rounded-3xl border border-zinc-800 bg-zinc-900 text-6xl font-black tracking-tighter text-transparent [-webkit-text-stroke:1.5px_var(--color-zinc-300)] transition duration-300 hover:-translate-y-1">Aa</div>
+     <div class="aspect-square rounded-full bg-conic from-emerald-400 via-fuchsia-500 to-emerald-400 transition duration-300 hover:scale-105"></div>
+     <div class="col-span-2 flex h-28 items-center justify-center rounded-3xl bg-[repeating-linear-gradient(45deg,var(--color-zinc-800)_0_10px,var(--color-zinc-900)_10px_20px)] font-mono text-sm text-zinc-400">repeating-linear-gradient</div>
+     <div class="col-span-2 flex h-28 items-center justify-center gap-3 rounded-3xl border border-zinc-800 bg-zinc-900">
+       <span class="size-4 animate-bounce rounded-full bg-sky-400"></span><span class="size-4 animate-bounce rounded-full bg-fuchsia-400 [animation-delay:-0.2s]"></span><span class="size-4 animate-bounce rounded-full bg-amber-300 [animation-delay:-0.4s]"></span>
+     </div>
+   </section>
+
+   <footer class="border-t border-zinc-800 px-4 py-10 text-center text-xs text-zinc-600 lg:px-6">Lorem ipsum dolor sit amet. Nothing here is real except the water physics.</footer>
+  </main>
+</canvas>
+
+<script type="module">
+const $ = id => document.getElementById(id);
+const canvas = $('stage'), page = $('page');
+
+function unsupported(gpuOk, hicOk, detail) {
+  canvas.hidden = true;
+  const mark = (el, ok) => {
+    el.textContent = ok ? 'available' : 'unavailable';
+    el.className = 'font-mono text-xs ' + (ok ? 'text-emerald-400' : 'text-rose-400');
+  };
+  mark($('req-gpu'), gpuOk);
+  mark($('req-hic'), hicOk);
+  $('notice-detail').textContent = detail ?? 'Use a current version of Chrome (157 or newer) with hardware acceleration turned on.';
+  $('notice').hidden = false;
+}
+
+// ---- Physical constants --------------------------------------------------------------
+// World units are CSS pixels. One pixel stands for 0.25 mm (an ordinary monitor's pixel pitch),
+// so drops are life-size, and time runs 3x slower than life. The solver's gravity, surface
+// tension and viscosity follow from the SI values below.
+const PX_PER_M = 4000, SLOWMO = 3;
+const PROPS = [
+  { key: 'sigma', label: 'Surface tension', unit: 'mN/m', min: 5, max: 150, step: 0.5, value: 72 },
+  { key: 'mu', label: 'Viscosity', unit: 'mPa·s', min: 0.2, max: 5000, step: 0.1, value: 1, log: true },
+  { key: 'rho', label: 'Density', unit: 'kg/m³', min: 500, max: 2000, step: 1, value: 998 },
+  { key: 'g', label: 'Gravity', unit: 'm/s²', min: 0, max: 60, step: 0.01, value: 9.81 },
+  { key: 'theta', label: 'Contact angle', unit: '°', min: 15, max: 90, step: 1, value: 80 },
+  { key: 'ior', label: 'Refractive index', unit: 'n', min: 1, max: 2, step: 0.001, value: 1.333 },
+  { key: 'disp', label: 'Dispersion', unit: '× water', min: 0, max: 30, step: 0.1, value: 1 },
+];
+const HCAP = 16;                      // depth cap used for flux and the stability bound
+const BETA = 0.25;
+const NP = 256, NC = 8, NPART = NP * (1 + NC);
+const NSPEC = 12, NCSPEC = 6;
+const EVAP_SECONDS = 3, EVAP_EASE = 4, EVAP_THIN = 3;
+const LIGHT_ELEVATION = 15 * Math.PI / 180;
+const LIGHT = [-0.8 * Math.cos(LIGHT_ELEVATION), -0.6 * Math.cos(LIGHT_ELEVATION), Math.sin(LIGHT_ELEVATION)];
+
+// Largest explicit step that keeps capillary waves, the wetting force and gravity waves stable
+// together, all on the capillary grid (spacing dxp).
+const stableDt = (dxp, sigma, wetMax, film, g) => 0.7 / Math.hypot(
+  2.05 * Math.sqrt(sigma * HCAP) / (dxp * dxp),
+  Math.sqrt(16 * sigma * wetMax / film) / (2 * dxp),
+  Math.sqrt(2 * g * HCAP) / dxp);
+// The grid is the screen's physical pixels. When the GPU cannot keep up, quality steps down:
+// first surface tension is solved on a coarser grid (span), then the cells themselves grow.
+const LEVELS = [{ cell: 1, span: 1 }, { cell: 1, span: 2 }, { cell: 2, span: 1 }, { cell: 2, span: 2 }, { cell: 4, span: 1 }, { cell: 4, span: 2 }];
+const MAX_CELLS = 8.4e6;   // enough for one cell per pixel on a 4K screen
+const TILE_ROW = 256;
+
+function spectrum(count, base, gain) {
+  const lobe = (l, mu, s1, s2) => Math.exp(-0.5 * ((l - mu) / (l < mu ? s1 : s2)) ** 2);
+  const out = new Float32Array(count * 4), sum = [0, 0, 0];
+  const ior = l => 1.32394 + 3105 / (l * l), nd = ior(589.3);
+  for (let i = 0; i < count; i++) {
+    const l = 400 + (i + 0.5) * 300 / count;
+    const x = 1.056 * lobe(l, 599.8, 37.9, 31.0) + 0.362 * lobe(l, 442.0, 16.0, 26.7) - 0.065 * lobe(l, 501.1, 20.4, 26.2);
+    const y = 0.821 * lobe(l, 568.8, 46.9, 40.5) + 0.286 * lobe(l, 530.9, 16.3, 31.1);
+    const z = 1.217 * lobe(l, 437.0, 11.8, 36.0) + 0.681 * lobe(l, 459.0, 26.0, 13.8);
+    const rgb = [3.2406 * x - 1.5372 * y - 0.4986 * z, -0.9689 * x + 1.8758 * y + 0.0415 * z, 0.0557 * x - 0.2040 * y + 1.0570 * z];
+    rgb.forEach((v, c) => { out[i * 4 + c] = v; sum[c] += v; });
+    out[i * 4 + 3] = Math.max(base + gain * (ior(l) - nd), 1);
+  }
+  for (let i = 0; i < count; i++) for (let c = 0; c < 3; c++) out[i * 4 + c] /= sum[c];
+  return out;
+}
+
+// ---- Shaders ---------------------------------------------------------------------------
+const f = v => Number(v).toExponential(8);
+const COMMON = /* wgsl */`
+struct U {
+  canvas: vec2f, world: vec2f,
+  grid: vec2f, dx: f32, dt: f32,
+  dtFrame: f32, time: f32, evapMul: f32, evapAdd: f32,
+  ptrA: vec2f, ptrB: vec2f,
+  ptrVel: vec2f, ptrOn: f32, ptrR: f32,
+  light: vec3f, pad0: f32,
+  camH: f32, g: f32, sigma: f32, nu: f32,
+  wetMin: f32, wetMax: f32, ior: f32, hstar: f32,
+  nuLat: f32, pr: f32, vmax: f32, ripple: f32,
+  spec: array<vec4f, ${NSPEC}>,
+  cspec: array<vec4f, ${NCSPEC}>,
+};
+const HCAP: f32 = ${f(HCAP)};
+const WET_EPS: f32 = 0.02;
+const GLASS: f32 = 10.0;      // the page's pixels sit under 2.5 mm of cover glass
+const NGLASS: f32 = 1.5;
+const NP: u32 = ${NP}u;
+const NC: u32 = ${NC}u;
+const NPART: u32 = ${NPART}u;
+const REST: f32 = 0.4;
+const IMP: f32 = 1.0 / 256.0;  // impulses are stored scaled down: sums of them overflow a 16-bit float
+
+fn hash21(p: vec2f) -> f32 {
+  var q = fract(p * vec2f(123.34, 456.21));
+  q += dot(q, q + 45.32);
+  return fract(q.x * q.y);
+}
+fn vnoise(p: vec2f) -> f32 {
+  let i = floor(p); let w = fract(p); let s = w * w * (3.0 - 2.0 * w);
+  return mix(mix(hash21(i), hash21(i + vec2f(1.0, 0.0)), s.x), mix(hash21(i + vec2f(0.0, 1.0)), hash21(i + vec2f(1.0, 1.0)), s.x), s.y);
+}
+fn fingerMask(p: vec2f, a: vec2f, b: vec2f, r: f32) -> f32 {
+  let ab = b - a;
+  let t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+  return 1.0 - smoothstep(0.3 * r, r, length(p - a - ab * t));
+}
+// Sideways travel of a ray crossing the cover glass down to the pixels, entering from a medium of index n.
+fn throughGlass(dir: vec3f, n: f32) -> vec2f {
+  var t = refract(dir, vec3f(0.0, 0.0, 1.0), n / NGLASS);
+  if (dot(t, t) < 0.5) { t = dir; }
+  return t.xy * (GLASS / max(-t.z, 0.05));
+}
+fn fresnel(ci: f32, n: f32) -> f32 {
+  let c = clamp(ci, 0.0, 1.0);
+  let g2 = n * n - 1.0 + c * c;
+  if (g2 <= 0.0) { return 1.0; }
+  let g = sqrt(g2);
+  let a = (g - c) / (g + c);
+  let b = (c * (g + c) - 1.0) / (c * (g - c) + 1.0);
+  return 0.5 * a * a * (1.0 + b * b);
+}
+`;
+
+const PARTICLE = /* wgsl */`
+struct Particle {
+  pos: vec3f, r: f32,
+  vel: vec3f, state: f32,   // 0 dead, 1 airborne, 2 waiting to throw a rebound jet
+  age: f32, seed: f32, event: f32, bounces: f32,   // event: 1 landed, 2 bounced, 3 pinched off the pool
+  ev: vec4f,                // impact speed, deposited volume, water depth, jet timer
+};
+`;
+
+const WGSL = {};
+
+WGSL.resample = /* wgsl */`
+struct R { oldDx: f32, newDx: f32, oldFilm: f32, newFilm: f32, has: f32 };
+@group(0) @binding(0) var<uniform> r: R;
+@group(0) @binding(1) var old: texture_2d<f32>;
+@group(0) @binding(2) var dst: texture_storage_2d<r32float, write>;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let n = vec2i(textureDimensions(dst)); let c = vec2i(id.xy);
+  if (c.x >= n.x || c.y >= n.y) { return; }
+  var water = 0.0;
+  let on = vec2i(textureDimensions(old));
+  let g = (vec2f(c) + 0.5) * r.newDx / r.oldDx - 0.5;
+  if (r.has > 0.5 && g.x < f32(on.x) - 0.5 && g.y < f32(on.y) - 0.5) {
+    let i0 = vec2i(floor(g)); let w = g - floor(g); let hi = on - 1;
+    let a = textureLoad(old, clamp(i0, vec2i(0), hi), 0).x;
+    let b = textureLoad(old, clamp(i0 + vec2i(1, 0), vec2i(0), hi), 0).x;
+    let d = textureLoad(old, clamp(i0 + vec2i(0, 1), vec2i(0), hi), 0).x;
+    let e = textureLoad(old, clamp(i0 + vec2i(1, 1), vec2i(0), hi), 0).x;
+    water = max(mix(mix(a, b, w.x), mix(d, e, w.x), w.y) - r.oldFilm, 0.0);
+  }
+  textureStore(dst, c, vec4f(r.newFilm + water, 0.0, 0.0, 0.0));
+}`;
+
+// Airborne droplets: ballistic flight, bounce / splash / coalesce on contact with the film.
+WGSL.particles = /* wgsl */`
+${COMMON}
+${PARTICLE}
+const WE_SPLASH: f32 = 45.0;
+const WE_CHILD: f32 = 14.0;
+const WE_BOUNCE: f32 = 8.0;
+const W_STICK: f32 = 70.0;
+const ADHESION: f32 = 0.12;   // share of the droplet's surface that wets the page during a contact
+const RESIDUE: f32 = 0.3;     // volume a rebounding droplet leaves stuck to the page
+const JET_DEPTH: f32 = 2.5;
+const JET_WE: f32 = 25.0;
+const JET_DELAY: f32 = 0.06;
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var sIn: texture_2d<f32>;
+@group(1) @binding(0) var<storage, read> pin: array<Particle>;
+@group(1) @binding(1) var<storage, read_write> pout: array<Particle>;
+
+fn waterH(p: vec2f) -> f32 {
+  let c = clamp(vec2i(floor(p / u.dx)), vec2i(0), vec2i(u.grid) - 1);
+  return max(textureLoad(sIn, c, 0).x - u.hstar, 0.0);
+}
+fn rnd(s: f32, k: f32) -> f32 { return fract(sin(s * 91.3458 + k * 47.9898) * 43758.5453); }
+fn childR(r: f32, seed: f32, k: f32) -> f32 { return r * mix(0.17, 0.30, rnd(seed, k * 5.0 + 1.0)); }
+// Share of the impact energy left for splashing and bouncing; thick liquids spend it on viscosity.
+fn lively(r: f32, w: f32) -> f32 { return min(sqrt(w * 2.0 * r / (u.nu * 600.0)), 1.0); }
+fn childN(r: f32, seed: f32, w: f32) -> f32 {
+  let we = w * w * 2.0 * r / u.sigma * lively(r, w);
+  return clamp(floor((we - WE_SPLASH) / WE_CHILD + rnd(seed, 77.0)), 0.0, f32(NC - 1u));
+}
+// Pure function of the previous state, so a parent and its splash children agree on the impact.
+fn advance(p0: Particle, primary: bool) -> Particle {
+  var p = p0;
+  let dt = u.dtFrame;
+  p.event = 0.0;
+  p.age += dt;
+  let v0 = p.vel;
+  p.vel.z -= u.g * dt;
+  p.pos += 0.5 * (v0 + p.vel) * dt;
+  let evap = u.evapMul < 1.0;
+  if (evap) { p.r *= exp(-5.0 * dt); }
+  let off = any(p.pos.xy < vec2f(-60.0)) || any(p.pos.xy > u.world + 60.0);
+  if (off || p.r < 0.4 || p.age > 20.0) { p.state = 0.0; return p; }
+  let hs = waterH(p.pos.xy);
+  if (p.pos.z - p.r <= hs && p.vel.z < 0.0) {
+    if (evap) { p.state = 0.0; return p; }
+    let w = -p.vel.z;
+    let we = w * w * 2.0 * p.r / u.sigma;
+    let vol = 4.18879 * p.r * p.r * p.r;
+    // Landing on water, a slow droplet rides the air film and bounces. The page itself is wettable:
+    // leaving it costs the work of adhesion, sigma (1 + cos theta), so most droplets simply stick
+    // and the few that hop leave part of themselves behind.
+    let cosT = 1.0 - 0.5 * (u.wetMin + u.wetMax);
+    let onWater = hs > 0.3;
+    let w2 = REST * REST * w * w * lively(p.r, w) - select(ADHESION * u.sigma * (1.0 + cosT) / p.r, 0.0, onWater);
+    if (we < WE_BOUNCE && w2 > W_STICK * W_STICK && p.bounces < 2.5) {
+      let left = select(RESIDUE, 0.0, onWater);
+      p.vel = vec3f(p.vel.xy * 0.8, sqrt(w2));
+      p.r *= pow(1.0 - left, 1.0 / 3.0);
+      p.pos.z = hs + p.r + 0.01;
+      p.bounces += 1.0;
+      p.event = 2.0;
+      p.ev = vec4f(w, vol * left, hs, 0.0);
+    } else {
+      var frac = 1.0; var timer = 0.0;
+      if (primary) {
+        let n = childN(p.r, p.seed, w);
+        for (var k = 0.0; k < n; k += 1.0) { let q = childR(p.r, p.seed, k) / p.r; frac -= q * q * q; }
+        if (hs > JET_DEPTH && we * lively(p.r, w) > JET_WE) { timer = JET_DELAY; }
+      }
+      p.pos.z = hs;
+      p.event = 1.0;
+      p.state = select(0.0, 2.0, timer > 0.0);
+      p.ev = vec4f(w, vol * frac, hs, timer);
+    }
+  }
+  return p;
+}
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= NPART) { return; }
+  let p = pin[i];
+  var o = p;
+  o.event = 0.0;
+  let primary = i < NP;
+  let evap = u.evapMul < 1.0;
+  if (p.state == 1.0) {
+    o = advance(p, primary);
+  } else if (p.state == 2.0) {
+    o.ev.w = p.ev.w - u.dtFrame;
+    if (o.ev.w <= 0.0 || evap) { o.state = 0.0; }
+  }
+  if (!primary && !evap) {
+    let k = (i - NP) % NC;
+    let par = pin[(i - NP) / NC];
+    let kf = f32(k);
+    if (par.state == 1.0) {
+      let a = advance(par, true);
+      let n = childN(par.r, par.seed, a.ev.x);
+      if (a.event == 1.0 && kf < n) {
+        // crown splash: secondary droplets thrown outward and up from the rim
+        let ang = 6.2831853 * ((kf + rnd(par.seed, kf * 5.0 + 2.0)) / n + par.seed);
+        let dir = vec2f(cos(ang), sin(ang));
+        let w = a.ev.x;
+        let rc = childR(par.r, par.seed, kf);
+        o.pos = vec3f(a.pos.xy + dir * par.r * 1.3, a.ev.z + rc + 0.5);
+        o.r = rc;
+        o.vel = vec3f(dir * w * mix(0.12, 0.34, rnd(par.seed, kf * 5.0 + 3.0)) + par.vel.xy * 0.5, w * mix(0.16, 0.42, rnd(par.seed, kf * 5.0 + 4.0)));
+        o.state = 1.0; o.age = 1.0; o.seed = rnd(par.seed, kf + 9.0); o.event = 0.0; o.bounces = 0.0; o.ev = vec4f(0.0);
+      }
+    } else if (par.state == 2.0 && k == NC - 1u && par.ev.w - u.dtFrame <= 0.0) {
+      // crater collapse: a rebound jet pinches off one droplet, taking its volume from the pool
+      let rj = par.r * 0.38;
+      o.pos = vec3f(par.pos.xy, waterH(par.pos.xy) + rj);
+      o.r = rj;
+      o.vel = vec3f((vec2f(rnd(par.seed, 31.0), rnd(par.seed, 32.0)) - 0.5) * 40.0, par.ev.x * 0.32);
+      o.state = 1.0; o.age = 1.0; o.seed = rnd(par.seed, 33.0); o.event = 3.0; o.bounces = 0.0; o.ev = vec4f(0.0);
+    }
+  }
+  pout[i] = o;
+}`;
+
+// Droplet contacts rasterised into a source field: added depth, momentum, and an impact impulse.
+WGSL.splat = /* wgsl */`
+${COMMON}
+${PARTICLE}
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read> parts: array<Particle>;
+struct VO { @builtin(position) pos: vec4f, @location(0) wp: vec2f, @location(1) @interpolate(flat) ii: u32 };
+fn footprint(r: f32, dx: f32) -> f32 { return max(1.15 * r, 1.6 * dx); }
+@vertex
+fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
+  let p = parts[ii];
+  var o: VO;
+  o.ii = ii;
+  if (p.event < 0.5) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
+  let corner = vec2f(f32(vi & 1u), f32(vi >> 1u)) * 2.0 - 1.0;
+  let wp = p.pos.xy + corner * footprint(p.r, u.dx) * 3.0;
+  let e = u.grid * u.dx;
+  o.wp = wp;
+  o.pos = vec4f(wp.x / e.x * 2.0 - 1.0, 1.0 - wp.y / e.y * 2.0, 0.0, 1.0);
+  return o;
+}
+@fragment
+fn fs(in: VO) -> @location(0) vec4f {
+  let p = parts[in.ii];
+  let d = in.wp - p.pos.xy;
+  let r2 = dot(d, d);
+  let rs = footprint(p.r, u.dx);
+  let vol = 4.18879 * p.r * p.r * p.r;
+  let prof = max(1.0 - r2 / (rs * rs), 0.0) * 2.0 / (3.14159265 * rs * rs);
+  let bell = exp(-r2 / (1.44 * rs * rs));
+  var hadd = 0.0; var mom = vec2f(0.0); var imp = 0.0;
+  if (p.event < 1.5) {
+    hadd = p.ev.y * prof;
+    mom = hadd * p.vel.xy;
+    imp = IMP * min(p.ev.x * p.r, 6.0e4) * bell;
+  } else if (p.event < 2.5) {
+    hadd = p.ev.y * prof;
+    imp = IMP * 0.5 * (1.0 + REST) * min(p.ev.x * p.r, 6.0e4) * bell;
+  } else {
+    hadd = -vol * prof;
+  }
+  return vec4f(hadd, mom, imp);
+}`;
+
+// Once per frame: apply droplet sources, evaporation and the open page edges to the water depth.
+WGSL.inject = /* wgsl */`
+${COMMON}
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var sIn: texture_2d<f32>;
+@group(0) @binding(2) var src: texture_2d<f32>;
+@group(0) @binding(3) var sOut: texture_storage_2d<r32float, write>;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let n = vec2i(u.grid); let c = vec2i(id.xy);
+  if (c.x >= n.x || c.y >= n.y) { return; }
+  var h = max(textureLoad(sIn, c, 0).x + textureLoad(src, c, 0).x, 0.5 * u.hstar);
+  if (u.evapMul < 1.0 && h > u.hstar) { h = u.hstar + max((h - u.hstar) * u.evapMul - u.evapAdd, 0.0); }
+  if (c.x == 0 || c.y == 0 || c.x == n.x - 1 || c.y == n.y - 1) { h = min(h, u.hstar); }
+  textureStore(sOut, c, vec4f(h, 0.0, 0.0, 0.0));
+}`;
+
+// Once per frame: droplet momentum, impact impulses and the finger, applied to the velocity.
+WGSL.kick = /* wgsl */`
+${COMMON}
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var sIn: texture_2d<f32>;
+@group(0) @binding(2) var src: texture_2d<f32>;
+@group(0) @binding(3) var vIn: texture_2d<f32>;
+@group(0) @binding(4) var vOut: texture_storage_2d<rg32float, write>;
+struct Block { h: f32, s: vec4f };
+fn block(c0: vec2i) -> Block {
+  let c = max(c0, vec2i(0)); let r = i32(u.pr); let hi = vec2i(u.grid) - 1;
+  var b = Block(0.0, vec4f(0.0));
+  for (var y = 0; y < r; y++) {
+    for (var x = 0; x < r; x++) {
+      let q = min(c * r + vec2i(x, y), hi);
+      b.h += textureLoad(sIn, q, 0).x; b.s += textureLoad(src, q, 0);
+    }
+  }
+  let k = 1.0 / f32(r * r);
+  return Block(b.h * k, b.s * k);
+}
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let c = vec2i(id.xy); let n = vec2i(textureDimensions(vIn));
+  if (c.x >= n.x || c.y >= n.y) { return; }
+  let dxp = u.dx * u.pr;
+  let a = block(c); let w = block(c - vec2i(1, 0)); let nn = block(c - vec2i(0, 1));
+  let hx = 0.5 * (a.h + w.h); let hy = 0.5 * (a.h + nn.h);
+  var vel = textureLoad(vIn, c, 0).xy;
+  vel.x = (hx * vel.x + 0.5 * (a.s.y + w.s.y)) / (hx + max(0.5 * (a.s.x + w.s.x), 0.0)) - (a.s.w - w.s.w) / (IMP * dxp);
+  vel.y = (hy * vel.y + 0.5 * (a.s.z + nn.s.z)) / (hy + max(0.5 * (a.s.x + nn.s.x), 0.0)) - (a.s.w - nn.s.w) / (IMP * dxp);
+  if (u.ptrOn > 0.5) {
+    let m = fingerMask((vec2f(c) + 0.5) * dxp, u.ptrA, u.ptrB, u.ptrR);
+    vel = mix(vel, u.ptrVel, m * (1.0 - exp(-u.dtFrame * 30.0)));
+  }
+  if (u.evapMul <= 0.0) { vel = vec2f(0.0); }
+  let umax = u.vmax * u.dx / u.dt;
+  textureStore(vOut, c, vec4f(clamp(vel, vec2f(-umax), vec2f(umax)), 0.0, 0.0));
+}`;
+
+// The solver only runs where there is water. Tiles of 8x8 cells that are wet (or next to wet)
+// are compacted into a list, and each solver workgroup works on one listed tile, so a fine grid
+// costs nothing on the dry page.
+WGSL.tilesA = /* wgsl */`
+${COMMON}
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var sIn: texture_2d<f32>;
+@group(0) @binding(2) var<storage, read_write> flags: array<atomic<u32>>;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let tn = (vec2i(u.grid) + 7) / 8; let t = vec2i(id.xy);
+  if (t.x >= tn.x || t.y >= tn.y) { return; }
+  let hi = vec2i(u.grid) - 1;
+  var wet = 0u;
+  for (var y = 0; y < 8 && wet == 0u; y++) {
+    for (var x = 0; x < 8; x++) {
+      if (textureLoad(sIn, min(t * 8 + vec2i(x, y), hi), 0).x > 1.3 * u.hstar) { wet = 1u; break; }
+    }
+  }
+  atomicStore(&flags[t.y * tn.x + t.x], wet);
+}`;
+
+WGSL.tilesB = /* wgsl */`
+${COMMON}
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read_write> flags: array<atomic<u32>>;
+@group(0) @binding(2) var<storage, read_write> list: array<u32>;
+@group(0) @binding(3) var<storage, read_write> count: atomic<u32>;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let tn = (vec2i(u.grid) + 7) / 8; let t = vec2i(id.xy);
+  if (t.x >= tn.x || t.y >= tn.y) { return; }
+  var wet = 0u;
+  for (var y = -1; y <= 1; y++) {
+    for (var x = -1; x <= 1; x++) {
+      let q = clamp(t + vec2i(x, y), vec2i(0), tn - 1);
+      wet |= atomicLoad(&flags[q.y * tn.x + q.x]);
+    }
+  }
+  if (wet != 0u) { list[atomicAdd(&count, 1u) + 1u] = u32(t.y * tn.x + t.x); }
+}`;
+
+// Publish the list length and clear the wet flags; the height pass raises them again as it runs.
+WGSL.tilesC = /* wgsl */`
+${COMMON}
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read_write> flags: array<atomic<u32>>;
+@group(0) @binding(2) var<storage, read_write> list: array<u32>;
+@group(0) @binding(3) var<storage, read_write> count: atomic<u32>;
+@group(0) @binding(4) var<storage, read_write> args: array<u32, 4>;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let tn = (vec2i(u.grid) + 7) / 8; let t = vec2i(id.xy);
+  if (id.x == 0u && id.y == 0u) {
+    let n = atomicExchange(&count, 0u);
+    list[0] = n;
+    args[0] = min(n, ${TILE_ROW}u); args[1] = (n + ${TILE_ROW - 1}u) / ${TILE_ROW}u; args[2] = 1u;
+  }
+  if (t.x >= tn.x || t.y >= tn.y) { return; }
+  atomicStore(&flags[t.y * tn.x + t.x], 0u);
+}`;
+
+// Coarse mask of everything within reach of water (shadows and caustics extend past the drops).
+WGSL.near = /* wgsl */`
+${COMMON}
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read_write> flags: array<atomic<u32>>;
+@group(0) @binding(2) var nOut: texture_storage_2d<r32float, write>;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let nn = vec2i(textureDimensions(nOut)); let q = vec2i(id.xy);
+  if (q.x >= nn.x || q.y >= nn.y) { return; }
+  let tn = (vec2i(u.grid) + 7) / 8;
+  let reach = i32(ceil(80.0 / (u.dx * 64.0))) + 1;
+  let lo = max((q - reach) * 8, vec2i(0)); let hi = min((q + reach + 1) * 8, tn);
+  var wet = 0u;
+  for (var y = lo.y; y < hi.y && wet == 0u; y++) {
+    for (var x = lo.x; x < hi.x; x++) {
+      if (atomicLoad(&flags[y * tn.x + x]) != 0u) { wet = 1u; break; }
+    }
+  }
+  textureStore(nOut, q, vec4f(f32(wet), 0.0, 0.0, 0.0));
+}`;
+
+const TILED = /* wgsl */`
+@group(0) @binding(1) var<storage, read> list: array<u32>;
+// Cell handled by this invocation and its tile index; x is -1 past the end of the tile list.
+fn tileCell(wg: vec3u, li: vec3u) -> vec3i {
+  let i = wg.y * ${TILE_ROW}u + wg.x;
+  if (i >= list[0]) { return vec3i(-1); }
+  let tw = (u32(u.grid.x) + 7u) / 8u;
+  let t = list[i + 1u];
+  let c = vec2i(vec2u(t % tw, t / tw) * 8u + li.xy);
+  if (c.x >= i32(u.grid.x) || c.y >= i32(u.grid.y)) { return vec3i(-1); }
+  return vec3i(c, i32(t));
+}
+// Same, for a cell of the coarser capillary grid (dim cells) inside the listed tile.
+fn tileCoarse(wg: vec3u, li: vec3u, dim: vec2u) -> vec2i {
+  let per = 8u / u32(u.pr);
+  let i = wg.y * ${TILE_ROW}u + wg.x;
+  if (i >= list[0] || li.x >= per || li.y >= per) { return vec2i(-1); }
+  let tw = (u32(u.grid.x) + 7u) / 8u;
+  let t = list[i + 1u];
+  let c = vec2u(t % tw, t / tw) * per + li.xy;
+  if (c.x >= dim.x || c.y >= dim.y) { return vec2i(-1); }
+  return vec2i(c);
+}`;
+
+// Heights averaged onto the capillary grid.
+const restrict = tiled => /* wgsl */`
+${COMMON}
+@group(0) @binding(0) var<uniform> u: U;
+${tiled ? TILED : ''}
+@group(0) @binding(${tiled ? 2 : 1}) var sIn: texture_2d<f32>;
+@group(0) @binding(${tiled ? 3 : 2}) var hOut: texture_storage_2d<r32float, write>;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) li: vec3u, @builtin(global_invocation_id) id: vec3u) {
+  let dim = textureDimensions(hOut);
+  let c = ${tiled ? 'tileCoarse(wg, li, dim)' : 'select(vec2i(id.xy), vec2i(-1), id.x >= dim.x || id.y >= dim.y)'};
+  if (c.x < 0) { return; }
+  let r = i32(u.pr); let hi = vec2i(u.grid) - 1;
+  var sum = 0.0;
+  for (var y = 0; y < r; y++) {
+    for (var x = 0; x < r; x++) { sum += textureLoad(sIn, min(c * r + vec2i(x, y), hi), 0).x; }
+  }
+  textureStore(hOut, c, vec4f(sum / f32(r * r), 0.0, 0.0, 0.0));
+}`;
+WGSL.restrict = restrict(true);
+WGSL.restrictAll = restrict(false);
+
+// Pressure = capillary (mean curvature of the surface) + gravity + wetting. All of it lives on the
+// capillary grid: a force the coarser grid cannot balance would only stir up grid noise.
+WGSL.pressure = /* wgsl */`
+${COMMON}
+const BETA: f32 = ${f(BETA)};
+const PFINGER: f32 = 2.5e5;
+@group(0) @binding(0) var<uniform> u: U;
+${TILED}
+@group(0) @binding(2) var hIn: texture_2d<f32>;
+@group(0) @binding(3) var pOut: texture_storage_2d<r32float, write>;
+fn H(c: vec2i) -> f32 { return textureLoad(hIn, clamp(c, vec2i(0), vec2i(textureDimensions(hIn)) - 1), 0).x; }
+// Gravity, and the disjoining pressure that gives the page its contact angle: it holds a thin
+// precursor film on "dry" page and pulls water just above that thickness together into drops.
+fn local(h: f32, b: f32, pos: vec2f) -> f32 {
+  let x = u.hstar / max(h, u.hstar);
+  var disjoin = b * (x * x * x - x * x);
+  if (h < u.hstar) { disjoin = b * (1.0 - h / u.hstar); }
+  var p = u.g * (h - u.hstar) - disjoin;
+  if (u.ptrOn > 0.5) { p += PFINGER * fingerMask(pos, u.ptrA, u.ptrB, u.ptrR); }
+  return p;
+}
+fn unit(g: vec2f) -> vec2f { return g / sqrt(1.0 + dot(g, g)); }
+@compute @workgroup_size(8, 8)
+fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) li: vec3u) {
+  let c = tileCoarse(wg, li, textureDimensions(hIn));
+  if (c.x < 0) { return; }
+  let hC = H(c);
+  let hE = H(c + vec2i(1, 0)); let hW = H(c - vec2i(1, 0)); let hS = H(c + vec2i(0, 1)); let hN = H(c - vec2i(0, 1));
+  let hEE = H(c + vec2i(2, 0)); let hWW = H(c - vec2i(2, 0)); let hSS = H(c + vec2i(0, 2)); let hNN = H(c - vec2i(0, 2));
+  let hNE = H(c + vec2i(1, -1)); let hNW = H(c + vec2i(-1, -1)); let hSE = H(c + vec2i(1, 1)); let hSW = H(c + vec2i(-1, 1));
+  let dxp = u.dx * u.pr;
+  let i2 = 0.5 / dxp;
+  let gE = unit(vec2f(hEE - hC, hSE - hNE) * i2);
+  let gW = unit(vec2f(hC - hWW, hSW - hNW) * i2);
+  let gS = unit(vec2f(hSE - hSW, hSS - hC) * i2);
+  let gN = unit(vec2f(hNE - hNW, hC - hNN) * i2);
+  // wide-stencil mean curvature keeps the explicit capillary step affordable; the compact
+  // correction restores surface tension at the grid scale
+  let lap1 = (hE + hW + hS + hN - 4.0 * hC) / (dxp * dxp);
+  let lap2 = (hEE + hWW + hSS + hNN - 4.0 * hC) / (4.0 * dxp * dxp);
+  let kappa = (gE.x - gW.x + gS.y - gN.y) * i2 + BETA * (lap1 - lap2);
+  let pos = (vec2f(c) + 0.5) * dxp;
+  let b = 2.0 * u.sigma * mix(u.wetMin, u.wetMax, 0.65 * vnoise(pos / 41.0) + 0.35 * vnoise(pos / 13.0)) / u.hstar;
+  textureStore(pOut, c, vec4f(local(hC, b, pos) - u.sigma * kappa, 0.0, 0.0, 0.0));
+}`;
+
+// Shallow-water momentum on a staggered grid: advection, pressure gradient, viscosity, bed friction.
+WGSL.velocity = /* wgsl */`
+${COMMON}
+const DAMP: f32 = 5.0;
+const STICK: f32 = 1500.0;
+@group(0) @binding(0) var<uniform> u: U;
+${TILED}
+@group(0) @binding(2) var hIn: texture_2d<f32>;
+@group(0) @binding(3) var pIn: texture_2d<f32>;
+@group(0) @binding(4) var vIn: texture_2d<f32>;
+@group(0) @binding(5) var vOut: texture_storage_2d<rg32float, write>;
+fn S(c0: vec2i) -> vec3f {
+  let c = clamp(c0, vec2i(0), vec2i(textureDimensions(hIn)) - 1);
+  return vec3f(textureLoad(hIn, c, 0).x, textureLoad(vIn, c, 0).xy);
+}
+fn P(c: vec2i) -> f32 { return textureLoad(pIn, clamp(c, vec2i(0), vec2i(textureDimensions(pIn)) - 1), 0).x; }
+// Friction against the page. Slow flow feels the full lubrication layer; capillary sloshing only
+// shears a thin boundary layer, which is what rings a real drop down in a few wobbles. The
+// precursor film itself is all but pinned.
+// Contact-angle hysteresis: the edge of a drop holds on to the page until pushed hard enough,
+// which is why resting drops stay put instead of creeping.
+fn pinned(v: f32, h: f32) -> f32 {
+  let hold = STICK * u.dt * (1.0 - smoothstep(0.3, 1.5, h - u.hstar));
+  return sign(v) * max(abs(v) - hold, 0.0);
+}
+fn drag(h: f32) -> f32 {
+  let thin = 2.0 * u.hstar / h;
+  let steady = 3.0 * u.nu / (h * h);
+  let sloshing = DAMP * sqrt(u.nu * sqrt(u.sigma / (h * h * h))) / h;
+  return (steady + sloshing) * (1.0 + thin * thin * thin * thin);
+}
+@compute @workgroup_size(8, 8)
+fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) li: vec3u) {
+  let c = tileCoarse(wg, li, textureDimensions(hIn));
+  if (c.x < 0) { return; }
+  let sC = S(c); let sW = S(c - vec2i(1, 0)); let sE = S(c + vec2i(1, 0)); let sN = S(c - vec2i(0, 1)); let sS = S(c + vec2i(0, 1));
+  let sSW = S(c + vec2i(-1, 1)); let sNE = S(c + vec2i(1, -1));
+  let dt = u.dt; let idx = 1.0 / (u.dx * u.pr);
+  let dpdx = (P(c) - P(c - vec2i(1, 0))) * idx;
+  let dpdy = (P(c) - P(c - vec2i(0, 1))) * idx;
+
+  let uu = sC.y;
+  let vb = 0.25 * (sW.z + sC.z + sSW.z + sS.z);
+  let dudx = select(sE.y - uu, uu - sW.y, uu > 0.0) * idx;
+  let dudy = select(sS.y - uu, uu - sN.y, vb > 0.0) * idx;
+  let lapU = (sW.y + sE.y + sN.y + sS.y - 4.0 * uu) * idx * idx;
+  let hx = max(0.5 * (sC.x + sW.x), 0.5 * u.hstar);
+  let un = (uu + dt * (-(uu * dudx + vb * dudy) - dpdx + u.nuLat * lapU)) / (1.0 + dt * drag(hx));
+
+  let vv = sC.z;
+  let ub = 0.25 * (sN.y + sC.y + sNE.y + sE.y);
+  let dvdx = select(sE.z - vv, vv - sW.z, ub > 0.0) * idx;
+  let dvdy = select(sS.z - vv, vv - sN.z, vv > 0.0) * idx;
+  let lapV = (sW.z + sE.z + sN.z + sS.z - 4.0 * vv) * idx * idx;
+  let hy = max(0.5 * (sC.x + sN.x), 0.5 * u.hstar);
+  let vn = (vv + dt * (-(ub * dvdx + vv * dvdy) - dpdy + u.nuLat * lapV)) / (1.0 + dt * drag(hy));
+
+  let umax = u.vmax * u.dx / dt;
+  textureStore(vOut, c, vec4f(clamp(pinned(un, hx), -umax, umax), clamp(pinned(vn, hy), -umax, umax), 0.0, 0.0));
+}`;
+
+// Mass conservation with upwind fluxes.
+WGSL.height = /* wgsl */`
+${COMMON}
+@group(0) @binding(0) var<uniform> u: U;
+${TILED}
+@group(0) @binding(2) var sIn: texture_2d<f32>;
+@group(0) @binding(3) var sOut: texture_storage_2d<r32float, write>;
+@group(0) @binding(4) var<storage, read_write> flags: array<atomic<u32>>;
+@group(0) @binding(5) var vIn: texture_2d<f32>;
+fn S(c: vec2i) -> f32 { return textureLoad(sIn, clamp(c, vec2i(0), vec2i(u.grid) - 1), 0).x; }
+fn V(c: vec2i) -> vec2f { return textureLoad(vIn, clamp(c, vec2i(0), vec2i(textureDimensions(vIn)) - 1), 0).xy; }
+fn bilinear(g: vec2f) -> vec2f {
+  let i = vec2i(floor(g)); let w = fract(g);
+  return mix(mix(V(i), V(i + vec2i(1, 0)), w.x), mix(V(i + vec2i(0, 1)), V(i + vec2i(1, 1)), w.x), w.y);
+}
+// Velocity through the left and top faces of a cell, interpolated from the capillary grid.
+fn faceU(c: vec2i) -> f32 { return bilinear(vec2f(f32(c.x), f32(c.y) + 0.5) / u.pr - vec2f(0.0, 0.5)).x; }
+fn faceV(c: vec2i) -> f32 { return bilinear(vec2f(f32(c.x) + 0.5, f32(c.y)) / u.pr - vec2f(0.5, 0.0)).y; }
+// Depth that can flow: the precursor film is bound to the page and carries nothing, so drops
+// cannot leak away through it.
+fn wetFace(a: f32, b: f32) -> f32 { return smoothstep(1.3 * u.hstar, 2.5 * u.hstar, max(a, b)); }
+fn mobile(h: f32) -> f32 { return min(h, HCAP) * smoothstep(1.0 * u.hstar, 1.25 * u.hstar, h); }
+@compute @workgroup_size(8, 8)
+fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) li: vec3u) {
+  let tc = tileCell(wg, li);
+  if (tc.x < 0) { return; }
+  let c = tc.xy;
+  let hC = S(c); let hE = S(c + vec2i(1, 0)); let hS = S(c + vec2i(0, 1));
+  let hW = S(c - vec2i(1, 0)); let hN = S(c - vec2i(0, 1));
+  let uW = faceU(c); let uE = faceU(c + vec2i(1, 0)); let vN = faceV(c); let vS = faceV(c + vec2i(0, 1));
+  let mC = mobile(hC);
+  let fW = uW * select(mC, mobile(hW), uW > 0.0);
+  let fE = uE * select(mobile(hE), mC, uE > 0.0);
+  let fN = vN * select(mC, mobile(hN), vN > 0.0);
+  let fS = vS * select(mobile(hS), mC, vS > 0.0);
+  var h = hC - u.dt / u.dx * (fE - fW + fS - fN);
+  // Ripples of a cell or two are too short for the capillary grid to see. This surface-tension-like
+  // flux levels them; it conserves water and is negligible at the scale of a drop.
+  let nw = S(c + vec2i(-1, -1)); let ne = S(c + vec2i(1, -1)); let sw = S(c + vec2i(-1, 1)); let se = S(c + vec2i(1, 1));
+  let lC = hW + hE + hN + hS - 4.0 * hC;
+  let lE = hC + S(c + vec2i(2, 0)) + ne + se - 4.0 * hE;
+  let lW = hC + S(c - vec2i(2, 0)) + nw + sw - 4.0 * hW;
+  let lS = hC + S(c + vec2i(0, 2)) + sw + se - 4.0 * hS;
+  let lN = hC + S(c - vec2i(0, 2)) + nw + ne - 4.0 * hN;
+  h -= u.ripple * (wetFace(hC, hE) * (lE - lC) + wetFace(hC, hW) * (lW - lC)
+               + wetFace(hC, hS) * (lS - lC) + wetFace(hC, hN) * (lN - lC));
+  if (h > 1.3 * u.hstar) { atomicStore(&flags[tc.z], 1u); }
+  textureStore(sOut, c, vec4f(max(h, 0.02 * u.hstar), 0.0, 0.0, 0.0));
+}`;
+
+// Visible surface for rendering: water depth above the precursor film and its gradient.
+WGSL.surface = /* wgsl */`
+${COMMON}
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var sIn: texture_2d<f32>;
+@group(0) @binding(2) var sOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(3) var near: texture_2d<f32>;
+fn W(c: vec2i) -> f32 {
+  let h = textureLoad(sIn, clamp(c, vec2i(0), vec2i(u.grid) - 1), 0).x;
+  return (h - u.hstar) * smoothstep(0.1, 0.9, h - u.hstar);
+}
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let n = vec2i(u.grid); let c = vec2i(id.xy);
+  if (c.x >= n.x || c.y >= n.y) { return; }
+  if (textureLoad(near, c / 64, 0).x < 0.5) { textureStore(sOut, c, vec4f(0.0)); return; }
+  // height and slope through one Gaussian about a CSS pixel wide, so optics never see single cells
+  let sd = max(0.9 / u.dx, 0.8); let r = min(i32(ceil(2.5 * sd)), 6);
+  var sum = 0.0; var h = 0.0; var g = vec2f(0.0);
+  for (var y = -r; y <= r; y++) {
+    for (var x = -r; x <= r; x++) {
+      let o = vec2f(f32(x), f32(y));
+      let w = exp(-0.5 * dot(o, o) / (sd * sd)); let v = W(c + vec2i(x, y));
+      sum += w; h += w * v; g += w * v * o;
+    }
+  }
+  textureStore(sOut, c, vec4f(h, g / (sd * sd * u.dx), 0.0) / sum);
+}`;
+
+const LIT = /* wgsl */`
+fn S(p: vec2f) -> vec4f { return textureSampleLevel(surf, samp, p / (u.grid * u.dx), 0.0); }
+// Fraction of the tilted external light reaching height z above page point p.
+fn lit(p: vec2f, z: f32) -> f32 {
+  let lh = length(u.light.xy); let dir = u.light.xy / lh; let slope = u.light.z / lh;
+  var s = 1.2 * u.dx; var o = 0.0;
+  let grow = pow(80.0 / u.dx, 1.0 / 11.0);
+  for (var i = 0; i < 12; i++) {
+    o = max(o, smoothstep(-0.2, 0.2 + 0.03 * s, S(p + dir * s).x - (z + s * slope)));
+    s *= grow;
+  }
+  return 1.0 - o;
+}`;
+
+// Caustics by photon scatter: rays of the external light refract through the water surface,
+// one wavelength each, and are accumulated where they land on the page.
+WGSL.scatter = /* wgsl */`
+${COMMON}
+const FIX: f32 = 2048.0;
+@group(0) @binding(0) var<uniform> u: U;
+${TILED}
+@group(0) @binding(2) var surf: texture_2d<f32>;
+@group(0) @binding(3) var samp: sampler;
+@group(0) @binding(4) var<storage, read_write> acc: array<atomic<i32>>;
+${LIT}
+fn deposit(p: vec2f, w: vec3f) {
+  let n = vec2i(u.grid);
+  let g = p / u.dx - 0.5; let i0 = vec2i(floor(g)); let fr = g - floor(g);
+  for (var a = 0; a < 4; a++) {
+    let off = vec2i(a & 1, a >> 1);
+    let cc = i0 + off;
+    if (cc.x < 0 || cc.y < 0 || cc.x >= n.x || cc.y >= n.y) { continue; }
+    let wt = select(1.0 - fr.x, fr.x, off.x == 1) * select(1.0 - fr.y, fr.y, off.y == 1);
+    let v = vec3i(round(w * wt * FIX));
+    let idx = u32(cc.y * n.x + cc.x) * 3u;
+    atomicAdd(&acc[idx], v.x); atomicAdd(&acc[idx + 1u], v.y); atomicAdd(&acc[idx + 2u], v.z);
+  }
+}
+// One ray of the external light through the water at p: where it lands, and how much survives.
+fn trace(p: vec2f, sf: vec4f, ior: f32) -> vec3f {
+  let L = u.light;
+  let nr = normalize(vec3f(-sf.yz, 1.0));
+  let dir = refract(-L, nr, 1.0 / ior);
+  let len = sf.x / max(-dir.z, 0.02);
+  let o = vec3f(p, sf.x);
+  let dry = throughGlass(-L, 1.0);
+  var land = p + dir.xy * len + throughGlass(dir, ior) - dry;
+  var w = (1.0 - fresnel(dot(nr, L), ior)) / (1.0 - fresnel(L.z, ior));
+  for (var i = 1; i < 6; i++) {
+    let q = o + dir * (len * f32(i) / 6.0);
+    let sq = S(q.xy);
+    if (q.z > sq.x + 0.05) {
+      // the ray leaves through the far flank of the drop and lands beyond it
+      let n2 = normalize(vec3f(-sq.yz, 1.0));
+      var e = refract(dir, -n2, ior);
+      if (dot(e, e) < 0.5) { e = reflect(dir, -n2); }
+      if (e.z > -0.02) { w = 0.0; } else { land = q.xy + e.xy * (q.z / -e.z) + throughGlass(e, 1.0) - dry; }
+      break;
+    }
+  }
+  return vec3f(land, w);
+}
+@compute @workgroup_size(8, 8)
+fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) li: vec3u) {
+  let tc = tileCell(wg, li);
+  if (tc.x < 0) { return; }
+  let c = tc.xy;
+  let h0 = textureLoad(surf, c, 0).x;
+  if (h0 <= WET_EPS) { return; }
+  let vis = lit((vec2f(c) + 0.5) * u.dx, h0);
+  if (vis < 0.01) { return; }
+  let L = u.light;
+  let iorA = u.cspec[0].w; let iorB = u.cspec[${NCSPEC - 1}].w;
+  let side = select(2, 1, u.dx < 0.75);
+  for (var k = 0; k < side * side; k++) {
+    let p = (vec2f(c) + (vec2f(f32(k % side), f32(k / side)) + 0.5) / f32(side)) * u.dx;
+    let sf = S(p);
+    let flux = vis * (L.z - dot(sf.yz, L.xy)) / (L.z * f32(side * side));
+    if (sf.x <= 0.0 || flux <= 0.0) { continue; }
+    // trace the two ends of the spectrum; the wavelengths in between land between them
+    var a = trace(p, sf, iorA);
+    var b = trace(p, sf, iorB);
+    if (a.z <= 0.0) { a = vec3f(b.xy, 0.0); }
+    if (b.z <= 0.0) { b = vec3f(a.xy, 0.0); }
+    if (distance(a.xy, p) > 70.0 || distance(b.xy, p) > 70.0) { continue; }
+    if (distance(a.xy, b.xy) < 0.2 * u.dx) {
+      deposit(0.5 * (a.xy + b.xy), vec3f(flux * 0.5 * (a.z + b.z)));
+    } else {
+      for (var i = 0; i < ${NCSPEC}; i++) {
+        let sp = u.cspec[i];
+        let t = (sp.w - iorA) / (iorB - iorA);
+        deposit(mix(a.xy, b.xy, t), sp.rgb * (flux * mix(a.z, b.z, t)));
+      }
+    }
+  }
+}`;
+
+WGSL.resolve = /* wgsl */`
+${COMMON}
+const FIX: f32 = 2048.0;
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var surf: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
+@group(0) @binding(3) var<storage, read_write> acc: array<atomic<i32>>;
+@group(0) @binding(4) var cOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(5) var near: texture_2d<f32>;
+${LIT}
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let n = vec2i(u.grid); let c = vec2i(id.xy);
+  if (c.x >= n.x || c.y >= n.y) { return; }
+  if (textureLoad(near, c / 64, 0).x < 0.5) { textureStore(cOut, c, vec4f(1.0)); return; }
+  let idx = u32(c.y * n.x + c.x) * 3u;
+  var light = vec3f(f32(atomicExchange(&acc[idx], 0)), f32(atomicExchange(&acc[idx + 1u], 0)), f32(atomicExchange(&acc[idx + 2u], 0))) / FIX;
+  if (textureLoad(surf, c, 0).x <= WET_EPS) { light += vec3f(lit((vec2f(c) + 0.5) * u.dx, 0.0)); }
+  textureStore(cOut, c, vec4f(light, 1.0));
+}`;
+
+WGSL.soften = /* wgsl */`
+${COMMON}
+@group(0) @binding(3) var<uniform> u: U;
+@group(0) @binding(0) var cIn: texture_2d<f32>;
+@group(0) @binding(1) var cOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(2) var near: texture_2d<f32>;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let n = vec2i(textureDimensions(cIn)); let c = vec2i(id.xy);
+  if (c.x >= n.x || c.y >= n.y) { return; }
+  if (textureLoad(near, c / 64, 0).x < 0.5) { textureStore(cOut, c, vec4f(1.0)); return; }
+  // rays spread apart where the surface bends them most; the blur closes the gaps between them
+  let sd = max(1.1 * f32(n.x) / u.world.x, 0.9); let r = min(i32(ceil(2.2 * sd)), 6);
+  var sum = vec3f(0.0); var tw = 0.0;
+  for (var y = -r; y <= r; y++) {
+    for (var x = -r; x <= r; x++) {
+      let w = exp(-0.5 * f32(x * x + y * y) / (sd * sd));
+      sum += w * textureLoad(cIn, clamp(c + vec2i(x, y), vec2i(0), n - 1), 0).rgb; tw += w;
+    }
+  }
+  textureStore(cOut, c, vec4f(sum / tw, 1.0));
+}`;
+
+// Shadows of airborne droplets under the tilted light: stretched ellipses with a focused core.
+WGSL.shadow = /* wgsl */`
+${COMMON}
+${PARTICLE}
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read> parts: array<Particle>;
+struct VO { @builtin(position) pos: vec4f, @location(0) lp: vec2f, @location(1) @interpolate(flat) ii: u32 };
+fn softness(z: f32) -> f32 { return clamp(0.2 + z / 500.0, 0.2, 1.0); }
+@vertex
+fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
+  let p = parts[ii];
+  var o: VO;
+  o.ii = ii;
+  if (p.state != 1.0) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
+  let lh = length(u.light.xy); let dir = u.light.xy / lh;
+  let z = max(p.pos.z, 0.0);
+  let ext = 1.0 + softness(z);
+  let corner = vec2f(f32(vi & 1u), f32(vi >> 1u)) * 2.0 - 1.0;
+  let wp = p.pos.xy - dir * z * lh / u.light.z + dir * corner.x * ext * p.r / u.light.z + vec2f(-dir.y, dir.x) * corner.y * ext * p.r;
+  let e = u.grid * u.dx;
+  o.lp = corner * ext;
+  o.pos = vec4f(wp.x / e.x * 2.0 - 1.0, 1.0 - wp.y / e.y * 2.0, 0.0, 1.0);
+  return o;
+}
+@fragment
+fn fs(in: VO) -> @location(0) vec4f {
+  let p = parts[in.ii];
+  let z = max(p.pos.z, 0.0);
+  let soft = softness(z);
+  let d = length(in.lp);
+  let fade = min(p.age / 0.08, 1.0);
+  let occ = 0.85 * fade * (1.0 - smoothstep(1.0 - soft, 1.0 + soft, d)) / (1.0 + soft * soft);
+  let core = 1.6 * fade * exp(-10.0 * d * d) / (1.0 + z / (2.0 * p.r));
+  return vec4f(occ, core, 0.0, 0.0);
+}`;
+
+const SHADE = /* wgsl */`
+const LCOL: vec3f = vec3f(1.0, 0.93, 0.82);
+// What the water mirrors from above: a dim room. The external light has no visible source, so it
+// never appears in a reflection; it only shows through the shadows and caustics it causes.
+fn env(d: vec3f) -> vec3f {
+  return vec3f(0.018, 0.02, 0.026) * (1.0 + 2.0 * (1.0 - d.z) * (1.0 - d.z));
+}
+fn present(c0: vec3f) -> vec4f {
+  var c = max(c0, vec3f(0.0));
+  let m = max(c.r, max(c.g, c.b));
+  if (m > 1.0) { c = mix(c / m, vec3f(1.0), 1.0 - exp(-0.5 * (m - 1.0))); }
+  return vec4f(select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, 12.92 * c, c <= vec3f(0.0031308)), 1.0);
+}`;
+
+WGSL.main = /* wgsl */`
+${COMMON}
+const HTOP: f32 = 21.0;
+const KAPPA: f32 = 0.55;   // how far a full shadow dims the page
+const GLINT: f32 = 0.006;   // focused light scattered back by the pixel layer
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var page: texture_2d<f32>;
+@group(0) @binding(2) var surf: texture_2d<f32>;
+@group(0) @binding(3) var caus: texture_2d<f32>;
+@group(0) @binding(4) var shad: texture_2d<f32>;
+@group(0) @binding(5) var samp: sampler;
+${SHADE}
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0);
+}
+// Bicubic B-spline reconstruction of a simulation-grid texture (four bilinear taps).
+fn smooth4(t: texture_2d<f32>, p: vec2f) -> vec4f {
+  let st = p / u.dx - 0.5; let i = floor(st); let w = st - i;
+  let w2 = w * w; let w3 = w2 * w;
+  let a0 = (1.0 - 3.0 * w + 3.0 * w2 - w3) / 6.0;
+  let a1 = (4.0 - 6.0 * w2 + 3.0 * w3) / 6.0;
+  let a3 = w3 / 6.0;
+  let g0 = a0 + a1; let g1 = 1.0 - g0;
+  let h0 = (i - 0.5 + a1 / g0) / u.grid;
+  let h1 = (i + 1.5 + a3 / g1) / u.grid;
+  return g0.y * (g0.x * textureSampleLevel(t, samp, vec2f(h0.x, h0.y), 0.0) + g1.x * textureSampleLevel(t, samp, vec2f(h1.x, h0.y), 0.0))
+       + g1.y * (g0.x * textureSampleLevel(t, samp, vec2f(h0.x, h1.y), 0.0) + g1.x * textureSampleLevel(t, samp, vec2f(h1.x, h1.y), 0.0));
+}
+fn surfB(p: vec2f) -> vec4f { return smooth4(surf, p); }
+// The page emits its own pixels; this is the linear radiance it gives off at world point p.
+fn pageL(p: vec2f) -> vec3f { return textureSampleLevel(page, samp, p / u.world, 0.0).rgb; }
+// External-light modulation at a page point: caustics and shadows, 1 = undisturbed.
+fn illum(p: vec2f) -> vec3f {
+  let uv = p / (u.grid * u.dx);
+  let s = textureSampleLevel(shad, samp, uv, 0.0).rg;
+  return max(smooth4(caus, p).rgb, vec3f(0.0)) * clamp(1.0 - s.x, 0.0, 1.0) + vec3f(s.y);
+}
+// The external light never brightens the page itself: where it is blocked the page dims, and
+// where water focuses it the excess scatters off the pixel layer as a glint.
+fn pageOut(emit: vec3f, i: vec3f) -> vec3f {
+  return emit * (1.0 - KAPPA * (1.0 - min(i, vec3f(1.0)))) + GLINT * LCOL * max(i - 1.0, vec3f(0.0));
+}
+struct FO { @location(0) ldr: vec4f, @location(1) hdr: vec4f };
+@fragment
+fn fs(@builtin(position) fc: vec4f) -> FO {
+  let x = fc.xy * u.world / u.canvas;
+  let d = normalize(vec3f(x, 0.0) - vec3f(u.world * 0.5, u.camH));
+  let k = d.xy / d.z;
+  let e = u.grid * u.dx;
+  // find where the view ray meets the water surface
+  var s = x;
+  for (var i = 0; i < 3; i++) {
+    let z = HTOP * (1.0 - f32(i) / 3.0);
+    let q = x + k * z;
+    if (textureSampleLevel(surf, samp, q / e, 0.0).x >= z) { s = q; break; }
+  }
+  var sf = surfB(s);
+  if (sf.x > 0.0) { s = x + k * sf.x; sf = surfB(s); s = x + k * sf.x; sf = surfB(s); }
+  let h = sf.x;
+  var col: vec3f;
+  if (h > 1e-3) {
+    let n = normalize(vec3f(-sf.yz, 1.0));
+    // refraction integrated over the visible spectrum
+    var acc = vec3f(0.0);
+    var qc = s;
+    let dry = throughGlass(d, 1.0);
+    for (var i = 0; i < ${NSPEC}; i++) {
+      let sp = u.spec[i];
+      let t = refract(d, n, 1.0 / sp.w);
+      let q = s + t.xy * (h / max(-t.z, 0.05)) + throughGlass(t, sp.w) - dry;
+      acc += sp.rgb * pageL(q);
+      if (i == ${NSPEC >> 1}) { qc = q; }
+    }
+    let through = pageOut(max(acc, vec3f(0.0)), illum(qc));
+    // the surface mirrors the dim room, or the glowing page where it tips past 45 degrees
+    let r = reflect(d, n);
+    var mirror = env(r);
+    if (r.z < 0.0) { mirror = mix(mirror, pageL(s + r.xy * min(h / max(-r.z, 0.05), 60.0)), smoothstep(0.0, 0.08, -r.z)); }
+    col = mix(through, mirror, fresnel(dot(-d, n), u.ior) * smoothstep(0.0, 0.35, h));
+  } else {
+    col = pageOut(pageL(x), illum(x));
+  }
+  var o: FO;
+  o.ldr = present(col);
+  o.hdr = vec4f(col, 1.0);
+  return o;
+}`;
+
+// Airborne droplets: ray-traced spheres that refract and reflect the scene beneath them.
+WGSL.drops = /* wgsl */`
+${COMMON}
+${PARTICLE}
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read> parts: array<Particle>;
+@group(0) @binding(2) var scene: texture_2d<f32>;
+@group(0) @binding(3) var samp: sampler;
+${SHADE}
+struct VO { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) ii: u32 };
+@vertex
+fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
+  let p = parts[ii];
+  var o: VO;
+  o.ii = ii;
+  if (p.state != 1.0) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
+  let sc = u.camH / (u.camH - p.pos.z);
+  let mid = u.world * 0.5;
+  let corner = vec2f(f32(vi & 1u), f32(vi >> 1u)) * 2.0 - 1.0;
+  let wp = mid + (p.pos.xy - mid) * sc + corner * (p.r * sc * 1.2 + 2.0);
+  o.pos = vec4f(wp.x / u.world.x * 2.0 - 1.0, 1.0 - wp.y / u.world.y * 2.0, 0.0, 1.0);
+  return o;
+}
+// Radiance arriving along a ray: the lit page below, or the room above.
+fn seen(o: vec3f, dir: vec3f, lod: f32) -> vec3f {
+  var c = env(dir);
+  if (dir.z < 0.0) {
+    let q = o.xy + dir.xy * (o.z / max(-dir.z, 1e-3));
+    let inside = all(q > vec2f(0.0)) && all(q < u.world);
+    c = mix(c, select(c, textureSampleLevel(scene, samp, q / u.world, lod).rgb, inside), smoothstep(0.0, 0.06, -dir.z));
+  }
+  return c;
+}
+@fragment
+fn fs(in: VO) -> @location(0) vec4f {
+  let fc = in.pos;
+  let p = parts[in.ii];
+  let cam = vec3f(u.world * 0.5, u.camH);
+  let d = normalize(vec3f(fc.xy * u.world / u.canvas, 0.0) - cam);
+  let oc = cam - p.pos;
+  let b = dot(oc, d);
+  let disc = b * b - dot(oc, oc) + p.r * p.r;
+  if (disc <= 0.0) { discard; }
+  let hit = cam + d * (-b - sqrt(disc));
+  let n = (hit - p.pos) / p.r;
+  // a droplet high above the page is a strong lens: it minifies what it shows, so filter to match
+  let facing = max(dot(-d, n), 0.3);
+  let lod = min(log2(max(abs(p.pos.z / (2.0 * p.r) - 1.0), 1.0) / facing), f32(textureNumLevels(scene)) - 1.0);
+  var acc = vec3f(0.0);
+  for (var i = 0; i < ${NSPEC}; i++) {
+    let sp = u.spec[i];
+    let t1 = refract(d, n, 1.0 / sp.w);
+    let exit = hit + t1 * (2.0 * p.r * dot(t1, -n));
+    let n2 = (exit - p.pos) / p.r;
+    var t2 = refract(t1, -n2, sp.w);
+    if (dot(t2, t2) < 0.5) { t2 = reflect(t1, -n2); }
+    acc += sp.rgb * seen(exit, t2, lod);
+  }
+  let col = mix(max(acc, vec3f(0.0)), seen(hit, reflect(d, n), lod), fresnel(dot(-d, n), u.ior));
+  let px = u.world.x / u.canvas.x * (u.camH - p.pos.z) / u.camH;
+  let a = clamp(disc / (2.0 * p.r * px), 0.0, 1.0) * min(p.age / 0.08, 1.0);
+  return vec4f(present(col).rgb * a, a);
+}`;
+
+WGSL.blit = /* wgsl */`
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment
+fn fs(@builtin(position) fc: vec4f) -> @location(0) vec4f {
+  return textureSampleLevel(src, samp, fc.xy * 2.0 / vec2f(textureDimensions(src)), 0.0);
+}`;
+
+// ---- Runtime ---------------------------------------------------------------------------
+async function start(device) {
+  const ctx = canvas.getContext('webgpu');
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  ctx.configure({ device, format, alphaMode: 'opaque' });
+
+  device.pushErrorScope('validation');
+  const compute = code => device.createComputePipeline({ layout: 'auto', compute: { module: device.createShaderModule({ code }) } });
+  const render = (code, targets, topology = 'triangle-list') => {
+    const module = device.createShaderModule({ code });
+    return device.createRenderPipeline({ layout: 'auto', vertex: { module }, fragment: { module, targets }, primitive: { topology } });
+  };
+  const additive = { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'one', dstFactor: 'one' } };
+  const over = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } };
+  const P = {};
+  for (const k of ['resample', 'particles', 'inject', 'kick', 'tilesA', 'tilesB', 'tilesC', 'near', 'restrict', 'restrictAll', 'pressure', 'velocity', 'height', 'surface', 'scatter', 'resolve', 'soften']) P[k] = compute(WGSL[k]);
+  P.splat = render(WGSL.splat, [{ format: 'rgba16float', blend: additive }], 'triangle-strip');
+  P.shadow = render(WGSL.shadow, [{ format: 'rgba16float', blend: additive }], 'triangle-strip');
+  P.main = render(WGSL.main, [{ format }, { format: 'rgba16float' }]);
+  P.drops = render(WGSL.drops, [{ format, blend: over }], 'triangle-strip');
+  P.blit = render(WGSL.blit, [{ format: 'rgba16float' }]);
+  const pipelineError = await device.popErrorScope();
+  if (pipelineError) throw new Error(pipelineError.message);
+
+  const bind = (pipe, group, res) => device.createBindGroup({
+    layout: pipe.getBindGroupLayout(group),
+    entries: res.map((r, binding) => ({ binding, resource: r instanceof GPUBuffer ? { buffer: r } : r })),
+  });
+  const TEX = GPUTextureUsage;
+  const tex = (w, h, fmt, usage) => device.createTexture({ size: [w, h], format: fmt, usage });
+  const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
+
+  const SPEC_AT = 36;
+  const uni = new Float32Array(SPEC_AT + 4 * NSPEC + 4 * NCSPEC);
+  const ubuf = device.createBuffer({ size: uni.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  uni.set(LIGHT, 20);
+
+  // ---- adjustable liquid properties (SI in the UI, pixels and slowed seconds in the solver) ----
+  const props = Object.fromEntries(PROPS.map(p => [p.key, p.value]));
+  const liquid = {};
+  let retime = () => {};
+  function applyProps() {
+    const rad = d => Math.min(Math.max(d, 5), 110) * Math.PI / 180;
+    liquid.sigma = props.sigma * 1e-3 / props.rho * PX_PER_M ** 3 / SLOWMO ** 2;
+    liquid.nu = props.mu * 1e-3 / props.rho * PX_PER_M ** 2 / SLOWMO;
+    liquid.g = props.g * PX_PER_M / SLOWMO ** 2;
+    liquid.wetMin = 1 - Math.cos(rad(props.theta - 2));
+    liquid.wetMax = 1 - Math.cos(rad(props.theta + 2));
+    uni.set([liquid.g, liquid.sigma, liquid.nu, liquid.wetMin, liquid.wetMax, props.ior], 25);
+    uni.set(spectrum(NSPEC, props.ior, props.disp), SPEC_AT);
+    uni.set(spectrum(NCSPEC, props.ior, props.disp), SPEC_AT + 4 * NSPEC);
+    retime();
+  }
+  const rangeClass = 'h-1.5 min-w-0 cursor-pointer appearance-none rounded-full bg-zinc-800 outline-none [&::-webkit-slider-thumb]:size-3.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-zinc-100 [&::-webkit-slider-thumb]:shadow-md [&::-webkit-slider-thumb]:transition hover:[&::-webkit-slider-thumb]:bg-fuchsia-300 focus-visible:[&::-webkit-slider-thumb]:ring-4 focus-visible:[&::-webkit-slider-thumb]:ring-fuchsia-400/30';
+  const numberClass = 'h-7 w-full min-w-0 cursor-text [appearance:textfield] rounded-md border border-zinc-700 bg-zinc-950 px-1.5 text-right font-mono text-xs text-zinc-100 tabular-nums outline-none select-text focus:border-fuchsia-400 [&::-webkit-inner-spin-button]:appearance-none';
+  const rows = PROPS.map(p => {
+    // logarithmic properties slide over their exponent, so the low end stays usable
+    const toSlider = v => p.log ? Math.log10(v) : v, fromSlider = v => p.log ? 10 ** v : v;
+    const row = document.createElement('div');
+    row.className = 'grid grid-cols-[minmax(0,6.5rem)_minmax(0,1fr)_4rem_minmax(0,3.25rem)] items-center gap-2 text-xs';
+    row.innerHTML = `<span class="truncate text-zinc-400">${p.label}</span>
+      <input type="range" aria-label="${p.label}" min="${toSlider(p.min)}" max="${toSlider(p.max)}" step="${p.log ? 0.01 : p.step}" class="${rangeClass}">
+      <input type="number" aria-label="${p.label} value" min="${p.min}" max="${p.max}" step="${p.step}" class="${numberClass}">
+      <span class="truncate text-zinc-600">${p.unit}</span>`;
+    const [range, number] = row.querySelectorAll('input');
+    const set = (v, from) => {
+      if (!Number.isFinite(v)) return;
+      props[p.key] = Math.min(Math.max(v, p.min), p.max);
+      if (from !== range) range.value = toSlider(props[p.key]);
+      if (from !== number) number.value = +props[p.key].toPrecision(4);
+      applyProps();
+    };
+    range.addEventListener('input', () => set(fromSlider(+range.value), range));
+    number.addEventListener('input', () => set(number.value === '' ? NaN : +number.value, number));
+    number.addEventListener('change', () => { number.value = +props[p.key].toPrecision(4); });
+    $('props').append(row);
+    return () => set(p.value);
+  });
+  $('reset').addEventListener('click', () => rows.forEach(reset => reset()));
+  rows.forEach(reset => reset());
+
+  const rbuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const pbuf = [0, 1].map(() => device.createBuffer({ size: NPART * 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }));
+  const partsIO = [bind(P.particles, 1, [pbuf[0], pbuf[1]]), bind(P.particles, 1, [pbuf[1], pbuf[0]])];
+  const splatB = pbuf.map(b => bind(P.splat, 0, [ubuf, b]));
+  const shadowB = pbuf.map(b => bind(P.shadow, 0, [ubuf, b]));
+
+  // ---- size-dependent resources ----
+  const pinned = new URLSearchParams(location.search).get('level');   // ?level=0 pins the quality level
+  let level = pinned === null ? 1 : Math.min(Math.max(+pinned | 0, 0), LEVELS.length - 1);
+  let world = [1, 1], grid = [0, 0], dx = 1, span = 1, film = 0.4, dt = 1e-3, maxSub = 1;
+  let S = null, V = null, sim = null, view = null, B = {};
+  let cur = 0, pcur = 0, dirty = true, geometryStale = true;
+
+  retime = () => {
+    dt = stableDt(dx * span, liquid.sigma, liquid.wetMax, film, liquid.g);
+    maxSub = 2 * Math.min(Math.ceil(0.0225 / dt), 200);
+    // sideways viscous stress is integrated explicitly, so it is capped where that would be
+    // unstable; thick liquids are governed by bed friction, which is implicit
+    // (the cap leaves room for surface tension, which has to fit in the same step)
+    uni[32] = Math.min(liquid.nu, 0.04 * (dx * span) ** 2 / dt);
+  };
+
+  function buildSim() {
+    // cells are whole physical pixels, as long as the grid fits in memory
+    const q = LEVELS[level];
+    const want = Math.max(q.cell * world[0] / canvas.width, Math.sqrt(world[0] * world[1] / MAX_CELLS));
+    const nx = Math.ceil(world[0] / want - 1e-4), ny = Math.ceil(world[1] / want - 1e-4);
+    // surface tension is solved on a grid of about one CSS pixel (times the level's span)
+    const ratio = 2 ** Math.min(Math.max(Math.round(Math.log2(q.span * Math.max(1, want) / want)), 0), 2);
+    if (sim && nx === grid[0] && ny === grid[1] && want === dx && ratio === span) return;
+    const old = sim, oldDx = dx, oldFilm = film, oldState = S?.[cur];
+    grid = [nx, ny]; dx = want; span = ratio;
+    film = Math.min(Math.max(0.4 * dx * span, 0.3), 1);   // "dry" page is a film this thin
+    retime();
+    const state = TEX.STORAGE_BINDING | TEX.TEXTURE_BINDING;
+    const cx = Math.ceil(nx / span), cy = Math.ceil(ny / span);
+    const tn = [Math.ceil(nx / 8), Math.ceil(ny / 8)];
+    const storage = size => device.createBuffer({ size, usage: GPUBufferUsage.STORAGE });
+    sim = {
+      s0: tex(nx, ny, 'r32float', state), s1: tex(nx, ny, 'r32float', state),
+      v0: tex(cx, cy, 'rg32float', state), v1: tex(cx, cy, 'rg32float', state),
+      hbar: tex(cx, cy, 'r32float', state), p: tex(cx, cy, 'r32float', state),
+      near: tex(Math.ceil(tn[0] / 8), Math.ceil(tn[1] / 8), 'r32float', state),
+      src: tex(nx, ny, 'rgba16float', TEX.RENDER_ATTACHMENT | TEX.TEXTURE_BINDING),
+      surf: tex(nx, ny, 'rgba16float', state), raw: tex(nx, ny, 'rgba16float', state), caus: tex(nx, ny, 'rgba16float', state),
+      shad: tex(Math.ceil(nx / 2), Math.ceil(ny / 2), 'rgba16float', TEX.RENDER_ATTACHMENT | TEX.TEXTURE_BINDING),
+      acc: storage(nx * ny * 12),
+      flags: storage(tn[0] * tn[1] * 4), list: storage((tn[0] * tn[1] + 1) * 4), count: storage(4),
+      args: device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT }),
+      tn,
+    };
+    S = [sim.s0, sim.s1];
+    V = Object.fromEntries(Object.entries(sim).filter(([, t]) => t instanceof GPUTexture).map(([k, t]) => [k, t.createView()]));
+    const sv = [V.s0, V.s1], vv = [V.v0, V.v1];
+    cur = 0;
+
+    // carry the water over from the previous grid
+    const dummy = oldState ?? tex(1, 1, 'r32float', TEX.TEXTURE_BINDING);
+    device.queue.writeBuffer(rbuf, 0, new Float32Array([oldState ? oldDx : 1, dx, oldFilm, film, oldState ? 1 : 0]));
+    const enc = device.createCommandEncoder();
+    const cp = enc.beginComputePass();
+    cp.setPipeline(P.resample);
+    cp.setBindGroup(0, bind(P.resample, 0, [rbuf, dummy.createView(), V.s0]));
+    cp.dispatchWorkgroups(Math.ceil(nx / 8), Math.ceil(ny / 8));
+    cp.end();
+    device.queue.submit([enc.finish()]);
+    if (old) for (const r of Object.values(old)) r.destroy?.(); else dummy.destroy();
+
+    // depth and velocity flip together: [current, next] of each
+    const both = make => [make(sv[0], sv[1], vv[0], vv[1]), make(sv[1], sv[0], vv[1], vv[0])];
+    B.partsU = both(a => bind(P.particles, 0, [ubuf, a]));
+    B.inject = both((a, b) => bind(P.inject, 0, [ubuf, a, V.src, b]));
+    B.tilesA = both(a => bind(P.tilesA, 0, [ubuf, a, sim.flags]));
+    B.tilesB = bind(P.tilesB, 0, [ubuf, sim.flags, sim.list, sim.count]);
+    B.tilesC = bind(P.tilesC, 0, [ubuf, sim.flags, sim.list, sim.count, sim.args]);
+    B.near = bind(P.near, 0, [ubuf, sim.flags, V.near]);
+    B.restrict = both(a => bind(P.restrict, 0, [ubuf, sim.list, a, V.hbar]));
+    B.restrictAll = both(a => bind(P.restrictAll, 0, [ubuf, a, V.hbar]));
+    // with a span of one the capillary grid is the fine grid, so pressure reads the state directly
+    B.pressure = both(a => bind(P.pressure, 0, [ubuf, sim.list, span > 1 ? V.hbar : a, V.p]));
+    B.kick = both((a, b, v, w) => bind(P.kick, 0, [ubuf, a, V.src, v, w]));
+    B.velocity = both((a, b, v, w) => bind(P.velocity, 0, [ubuf, sim.list, span > 1 ? V.hbar : a, V.p, v, w]));
+    B.height = both((a, b, v, w) => bind(P.height, 0, [ubuf, sim.list, a, b, sim.flags, w]));
+    B.surface = both(a => bind(P.surface, 0, [ubuf, a, V.surf, V.near]));
+    B.scatter = bind(P.scatter, 0, [ubuf, sim.list, V.surf, sampler, sim.acc]);
+    B.resolve = bind(P.resolve, 0, [ubuf, V.surf, sampler, sim.acc, V.raw, V.near]);
+    B.soften = bind(P.soften, 0, [V.raw, V.caus, V.near, ubuf]);
+    dirty = true;
+  }
+
+  function buildView(w, h) {
+    canvas.width = w; canvas.height = h;
+    if (view) { view.page.destroy(); view.scene.destroy(); }
+    const mipLevelCount = Math.max(1, Math.min(6, Math.floor(Math.log2(Math.min(w, h)))));
+    view = {
+      page: tex(w, h, 'rgba8unorm-srgb', TEX.TEXTURE_BINDING | TEX.COPY_DST | TEX.RENDER_ATTACHMENT),
+      scene: device.createTexture({ size: [w, h], format: 'rgba16float', mipLevelCount, usage: TEX.TEXTURE_BINDING | TEX.RENDER_ATTACHMENT }),
+      ready: false,
+    };
+    view.mips = Array.from({ length: mipLevelCount }, (_, i) => view.scene.createView({ baseMipLevel: i, mipLevelCount: 1 }));
+    view.mipB = view.mips.slice(0, -1).map(v => bind(P.blit, 0, [v, sampler]));
+  }
+
+  function layout(cssW, cssH, pxW, pxH) {
+    const lim = device.limits.maxTextureDimension2D;
+    pxW = Math.max(1, Math.min(lim, pxW)); pxH = Math.max(1, Math.min(lim, pxH));
+    world = [Math.max(1, cssW), Math.max(1, cssH)];
+    if (!view || canvas.width !== pxW || canvas.height !== pxH) buildView(pxW, pxH);
+    buildSim();
+    B.main = bind(P.main, 0, [ubuf, view.page.createView(), V.surf, V.caus, V.shad, sampler]);
+    B.drops = pbuf.map(b => bind(P.drops, 0, [ubuf, b, view.scene.createView(), sampler]));
+    geometryStale = true;
+    dirty = true;
+  }
+  const setLevel = l => { level = l; layout(world[0], world[1], canvas.width, canvas.height); };
+
+  // Backing store follows the true device-pixel size, so DPR, zoom and monitor changes all land here.
+  const measure = entry => {
+    const css = entry?.contentBoxSize?.[0], dev = entry?.devicePixelContentBoxSize?.[0];
+    const r = canvas.getBoundingClientRect();
+    const w = css?.inlineSize ?? r.width, h = css?.blockSize ?? r.height;
+    layout(w, h, dev?.inlineSize ?? Math.round(w * devicePixelRatio), dev?.blockSize ?? Math.round(h * devicePixelRatio));
+  };
+  const ro = new ResizeObserver(entries => measure(entries.at(-1)));
+  try { ro.observe(canvas, { box: 'device-pixel-content-box' }); } catch { ro.observe(canvas); }
+  measure();
+
+  // ---- interaction ----
+  const ptr = { left: false, right: false, x: 0, y: 0, px: 0, py: 0, vx: 0, vy: 0, dropX: 0, dropY: 0, dropAt: 0 };
+  const evap = { on: false, t: 0 };
+  let ring = 0;
+  const rand = (a, b) => a + Math.random() * (b - a);
+
+  // A drop is released above the page with just enough speed to land 0.3 s later.
+  function drop(x, y) {
+    if (evap.on) return;
+    const z = rand(300, 420), fall = 0.3;
+    const vz = Math.max((z - 0.5 * liquid.g * fall * fall) / fall, 0);
+    const d = new Float32Array(16);
+    d.set([x + rand(-2, 2), y + rand(-2, 2), z, rand(5, 8.5), rand(-10, 10), rand(-10, 10), -vz, 1, 0, Math.random()]);
+    device.queue.writeBuffer(pbuf[pcur], (ring++ % NP) * 64, d);
+    ptr.dropX = x; ptr.dropY = y; ptr.dropAt = performance.now();
+  }
+  const local = e => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+
+  // Left drags smear and still reach the DOM underneath, so nothing is captured or cancelled.
+  // Right drops water, unless Shift is held, which leaves the browser's own menu alone.
+  canvas.addEventListener('contextmenu', e => { if (!e.shiftKey) e.preventDefault(); });
+  canvas.addEventListener('pointerdown', e => {
+    const [x, y] = local(e);
+    if (e.button === 2 && !e.shiftKey) {
+      ptr.right = true; ptr.x = x; ptr.y = y;
+      drop(x, y);
+    } else if (e.button === 0) {
+      ptr.left = true; ptr.x = ptr.px = x; ptr.y = ptr.py = y; ptr.vx = ptr.vy = 0;
+    }
+  });
+  window.addEventListener('pointermove', e => {
+    if (!(e.buttons & 1)) ptr.left = false;
+    if (!(e.buttons & 2)) ptr.right = false;
+    if (!ptr.left && !ptr.right) return;
+    const [x, y] = local(e);
+    if (ptr.right) {
+      const fx = ptr.dropX, fy = ptr.dropY;
+      const steps = Math.min(Math.floor(Math.hypot(x - fx, y - fy) / 24), 6);
+      for (let i = 1; i <= steps; i++) drop(fx + (x - fx) * i / steps, fy + (y - fy) * i / steps);
+    }
+    ptr.x = x; ptr.y = y;
+  });
+  const release = e => {
+    if (e.type !== 'pointerup' || e.button === 0) ptr.left = false;
+    if (e.type !== 'pointerup' || e.button === 2) ptr.right = false;
+  };
+  window.addEventListener('pointerup', release);
+  window.addEventListener('pointercancel', release);
+  window.addEventListener('blur', release);
+
+  const clearBtn = $('clear');
+  clearBtn.addEventListener('click', () => {
+    if (evap.on) return;
+    evap.on = true; evap.t = 0;
+    clearBtn.disabled = true;
+    clearBtn.textContent = 'Evaporating…';
+  });
+  const eased = t => (Math.exp(EVAP_EASE * t / EVAP_SECONDS) - 1) / (Math.exp(EVAP_EASE) - 1);
+
+  // ---- quality control ----
+  // The solver's GPU time is measured directly where the browser allows it. "load" is GPU time
+  // per simulated time: above 1 the water could not keep up with the clock at all.
+  const timer = device.features.has('timestamp-query') ? {
+    set: device.createQuerySet({ type: 'timestamp', count: 2 }),
+    resolve: device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
+    read: device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }),
+    busy: false,
+  } : null;
+  const pace = { load: 0, samples: 0, deltas: [], changed: 0 };
+  function adapt(now) {
+    if (pinned !== null || now - pace.changed < 1200) return;
+    let next = level;
+    if (timer) {
+      if (pace.samples < 20 || pace.deltas.length < 60) return;
+      const median = pace.deltas.sort((a, b) => a - b)[pace.deltas.length >> 1];
+      if ((pace.load > 0.5 || median > 0.028) && level < LEVELS.length - 1) next = level + 1;
+      else if (pace.load < 0.06 && median < 0.02 && level > 0) next = level - 1;   // one level finer costs about four times as much
+    } else {
+      if (pace.deltas.length < 90) return;
+      const median = pace.deltas.sort((a, b) => a - b)[45];
+      if (median > 0.022 && level < LEVELS.length - 1) next = level + 1;
+    }
+    pace.deltas = [];
+    if (next !== level) { pace.changed = now; pace.samples = 0; pace.load = 0; setLevel(next); }
+  }
+
+  // ---- frame ----
+  let last = performance.now(), carry = 0, simTime = 0, frames = 0, statAt = last, subs = 0;
+
+  function frame() {
+    const now = performance.now();
+    const delta = (now - last) / 1000;
+    last = now;
+    if (delta < 0.25) pace.deltas.push(delta);
+    adapt(now);
+
+    // Fixed solver step fed by real elapsed time, so water moves at the same speed at any frame rate.
+    carry += Math.min(delta, 0.1);
+    // Steps come in pairs: the solver skips dry tiles, so it has to finish on the texture it began with.
+    let n = 2 * Math.floor(carry / dt / 2);
+    if (n > maxSub) { n = maxSub; carry = 0; } else carry -= n * dt;
+    const step = n * dt;
+    simTime += step;
+
+    try {
+      device.queue.drawElementImageToTexture({ source: page }, { texture: view.page, size: { width: canvas.width, height: canvas.height } });
+      view.ready = true;
+    } catch { /* no snapshot of the page yet */ }
+    if (geometryStale) { canvas.updateElementGeometry(page, { canvasTransform: new DOMMatrix() }); geometryStale = false; }
+    if (!view.ready) return;
+
+    if (ptr.right && now - ptr.dropAt > 110) drop(ptr.x, ptr.y);
+
+    let mul = 1, add = 0;
+    if (evap.on && n > 0) {
+      const t0 = evap.t, t1 = Math.min(t0 + step, EVAP_SECONDS);
+      mul = t1 >= EVAP_SECONDS ? 0 : (1 - eased(t1)) / (1 - eased(t0));
+      add = EVAP_THIN * (eased(t1) - eased(t0));
+      evap.t = t1;
+      if (t1 >= EVAP_SECONDS) { evap.on = false; clearBtn.disabled = false; clearBtn.textContent = 'Clear water'; }
+    }
+
+    // The finger glides after the pointer: mouse events arrive in uneven jumps, and passing those
+    // on would shake the water instead of pushing it.
+    const glide = 1 - Math.exp(-step / 0.03), steady = 1 - Math.exp(-step / 0.04);
+    const fx = ptr.px + (ptr.x - ptr.px) * glide, fy = ptr.py + (ptr.y - ptr.py) * glide;
+    if (n) {
+      ptr.vx += ((fx - ptr.px) / step - ptr.vx) * steady;
+      ptr.vy += ((fy - ptr.py) / step - ptr.vy) * steady;
+    }
+    uni.set([canvas.width, canvas.height, world[0], world[1], grid[0], grid[1], dx, dt, step, simTime, mul, add,
+      ptr.px, ptr.py, fx, fy, ptr.vx, ptr.vy, ptr.left ? 1 : 0, 20]);
+    uni[24] = Math.max(2200, 1.6 * Math.hypot(world[0], world[1]));
+    uni[31] = film;
+    uni[33] = span;
+    // Speed limit in cells per step. A cell must never send out more water than it holds, or clamping
+    // its depth at zero would create water. Interpolated velocities (span > 1) cannot point out of all
+    // four sides of a cell at full speed; at a span of one they can.
+    uni[34] = span > 1 ? 0.4 : 0.2;
+    uni[35] = span > 1 ? 0.01 : 0.002;   // ripple filter; at a span of one there is little for it to do
+    device.queue.writeBuffer(ubuf, 0, uni);
+    if (n) { ptr.px = fx; ptr.py = fy; }
+
+    const enc = device.createCommandEncoder();
+    const over8 = v => Math.ceil(v / 8);
+    const gx = over8(grid[0]), gy = over8(grid[1]), tx = over8(sim.tn[0]), ty = over8(sim.tn[1]);
+    const run = (cp, pipe, group, x = gx, y = gy) => { cp.setPipeline(pipe); cp.setBindGroup(0, group); cp.dispatchWorkgroups(x, y); };
+    const wet = (cp, pipe, group) => { cp.setPipeline(pipe); cp.setBindGroup(0, group); cp.dispatchWorkgroupsIndirect(sim.args, 0); };
+    const relist = cp => { run(cp, P.tilesB, B.tilesB, tx, ty); run(cp, P.tilesC, B.tilesC, tx, ty); };
+    const target = (v, clear) => ({ view: v, loadOp: clear ? 'clear' : 'load', storeOp: 'store', clearValue: [0, 0, 0, 0] });
+    const timed = !!n && timer && !timer.busy;
+
+    if (n) {
+      let cp = enc.beginComputePass();
+      cp.setPipeline(P.particles); cp.setBindGroup(0, B.partsU[cur]); cp.setBindGroup(1, partsIO[pcur]);
+      cp.dispatchWorkgroups(Math.ceil(NPART / 64));
+      cp.end();
+      pcur ^= 1;
+
+      const rp = enc.beginRenderPass({ colorAttachments: [target(V.src, true)] });
+      rp.setPipeline(P.splat); rp.setBindGroup(0, splatB[pcur]); rp.draw(4, NPART);
+      rp.end();
+
+      cp = enc.beginComputePass(timed ? { timestampWrites: { querySet: timer.set, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : {});
+      run(cp, P.inject, B.inject[cur]);
+      run(cp, P.kick, B.kick[cur], over8(Math.ceil(grid[0] / span)), over8(Math.ceil(grid[1] / span)));
+      cur ^= 1;
+      if (span > 1) run(cp, P.restrictAll, B.restrictAll[cur], over8(Math.ceil(grid[0] / span)), over8(Math.ceil(grid[1] / span)));
+      run(cp, P.tilesA, B.tilesA[cur], tx, ty);
+      for (let i = 0; i < n; i++) {
+        // water cannot cross a tile in 12 steps, so the wet-tile list is refreshed that often
+        if (i % 12 === 0) relist(cp);
+        if (span > 1) wet(cp, P.restrict, B.restrict[cur]);
+        wet(cp, P.pressure, B.pressure[cur]);
+        wet(cp, P.velocity, B.velocity[cur]);
+        wet(cp, P.height, B.height[cur]);
+        cur ^= 1;
+      }
+      cp.end();
+      if (timed) {
+        enc.resolveQuerySet(timer.set, 0, 2, timer.resolve, 0);
+        enc.copyBufferToBuffer(timer.resolve, 0, timer.read, 0, 16);
+      }
+    }
+    if (n || dirty) {
+      const cp = enc.beginComputePass();
+      if (!n) { run(cp, P.tilesA, B.tilesA[cur], tx, ty); relist(cp); run(cp, P.tilesA, B.tilesA[cur], tx, ty); }
+      run(cp, P.near, B.near, over8(Math.ceil(sim.tn[0] / 8)), over8(Math.ceil(sim.tn[1] / 8)));
+      run(cp, P.surface, B.surface[cur]);
+      wet(cp, P.scatter, B.scatter);
+      run(cp, P.resolve, B.resolve);
+      run(cp, P.soften, B.soften);
+      cp.end();
+      dirty = false;
+    }
+
+    let rp = enc.beginRenderPass({ colorAttachments: [target(V.shad, true)] });
+    rp.setPipeline(P.shadow); rp.setBindGroup(0, shadowB[pcur]); rp.draw(4, NPART);
+    rp.end();
+
+    const screen = ctx.getCurrentTexture().createView();
+    rp = enc.beginRenderPass({ colorAttachments: [target(screen, true), target(view.mips[0], true)] });
+    rp.setPipeline(P.main); rp.setBindGroup(0, B.main); rp.draw(3);
+    rp.end();
+    for (let i = 1; i < view.mips.length; i++) {
+      rp = enc.beginRenderPass({ colorAttachments: [target(view.mips[i], true)] });
+      rp.setPipeline(P.blit); rp.setBindGroup(0, view.mipB[i - 1]); rp.draw(3);
+      rp.end();
+    }
+
+    rp = enc.beginRenderPass({ colorAttachments: [target(screen, false)] });
+    rp.setPipeline(P.drops); rp.setBindGroup(0, B.drops[pcur]); rp.draw(4, NPART);
+    rp.end();
+    device.queue.submit([enc.finish()]);
+
+    if (timed) {
+      timer.busy = true;
+      timer.read.mapAsync(GPUMapMode.READ).then(() => {
+        const t = new BigInt64Array(timer.read.getMappedRange());
+        const ms = Number(t[1] - t[0]) / 1e6;
+        timer.read.unmap();
+        timer.busy = false;
+        if (ms > 0 && ms < 2000) { pace.load += (ms / (step * 1000) - pace.load) * (pace.samples++ ? 0.15 : 1); }
+      }, () => { timer.busy = false; });
+    }
+
+    frames++; subs += n;
+    if (now - statAt > 500) {
+      $('stat').textContent = `${Math.round(frames * 1000 / (now - statAt))} fps · ${grid[0]}×${grid[1]} cells · ${Math.round(subs / frames)} steps/frame`;
+      frames = 0; subs = 0; statAt = now;
+    }
+  }
+
+  canvas.onpaint = frame;
+  const tick = () => { canvas.requestPaint(); requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+
+  for (let i = 0; i < 12; i++) {
+    setTimeout(() => drop(world[0] * rand(0.08, 0.92), world[1] * rand(0.14, 0.88)), 500 + i * 160);
+  }
+}
+
+const canvasApi = ['requestPaint', 'updateElementGeometry'].every(k => k in HTMLCanvasElement.prototype) && 'onpaint' in HTMLCanvasElement.prototype;
+const bridge = typeof GPUQueue !== 'undefined' && 'drawElementImageToTexture' in GPUQueue.prototype;
+let device = null;
+try {
+  const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+  device = await adapter?.requestDevice({ requiredFeatures: adapter.features.has('timestamp-query') ? ['timestamp-query'] : [] }) ?? null;
+} catch { device = null; }
+
+if (!device || !canvasApi || !bridge) {
+  unsupported(!!device, canvasApi && (bridge || typeof GPUQueue === 'undefined'));
+} else {
+  device.lost.then(info => {
+    if (info.reason !== 'destroyed') unsupported(false, true, 'The GPU device was lost, so the page had to stop. Reload to try again.');
+  });
+  canvas.hidden = false;
+  try {
+    await start(device);
+  } catch (err) {
+    console.error(err);
+    unsupported(false, true, 'WebGPU is present but this GPU or driver could not set the demo up: ' + err.message);
+  }
+}
+</script>
+</body>
+</html>
